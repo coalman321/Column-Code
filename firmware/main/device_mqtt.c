@@ -39,6 +39,7 @@ static volatile bool s_connected = false;
 static volatile bool s_suspended = false;   /* client stopped for sleep     */
 static volatile bool s_sleeping  = false;   /* awake only for a sleep check-in */
 static bool          s_boot_reported = false;   /* first connect since reset */
+static volatile int  s_last_acked = -1;         /* msg id of the last PUBACK */
 
 static const char *reset_reason_str(void)
 {
@@ -190,6 +191,10 @@ static void mqtt_event_handler(void *arg,
             if (!s_suspended) xEventGroupSetBits(s_eg, EG_DISCONNECTED);
             break;
 
+        case MQTT_EVENT_PUBLISHED:
+            s_last_acked = ev->msg_id;
+            break;
+
         case MQTT_EVENT_DATA:
             activity_pulse();
             dispatch(ev->topic, ev->topic_len, ev->data, ev->data_len);
@@ -285,6 +290,23 @@ esp_err_t device_mqtt_publish_status(const char *payload, int retain)
     return device_mqtt_publish(s_status_topic, payload, 1, retain);
 }
 
+bool device_mqtt_publish_status_wait(const char *payload, int retain,
+                                     uint32_t timeout_ms)
+{
+    if (!s_client || !s_connected) return false;
+    s_last_acked = -1;
+    int id = esp_mqtt_client_publish(s_client, s_status_topic, payload,
+                                     strlen(payload), 1, retain);
+    if (id < 0) return false;
+    activity_pulse();
+    for (uint32_t waited = 0; waited < timeout_ms; waited += 20) {
+        if (s_last_acked == id) return true;
+        if (!s_connected) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return s_last_acked == id;
+}
+
 void device_mqtt_set_sleeping(bool sleeping)
 {
     s_sleeping = sleeping;
@@ -293,6 +315,13 @@ void device_mqtt_set_sleeping(bool sleeping)
 void device_mqtt_suspend(void)
 {
     s_suspended = true;
+    if (s_connected) {
+        /* Say goodbye properly. Without a DISCONNECT the broker keeps the
+           session open and later publishes our last will over the retained
+           "going to sleep" status. */
+        esp_mqtt_client_disconnect(s_client);
+        vTaskDelay(pdMS_TO_TICKS(150));
+    }
     esp_mqtt_client_stop(s_client);
     s_connected = false;
 }

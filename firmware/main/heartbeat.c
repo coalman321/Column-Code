@@ -40,6 +40,7 @@ static volatile bool s_blink_requested = false;
 #define MQTT_RESUME_TIMEOUT_MS   10000
 #define CHECKIN_REPLY_TIMEOUT_MS 3000    /* per attempt */
 #define CHECKIN_ATTEMPTS         3
+#define SLEEP_ANNOUNCE_TIMEOUT_MS 2000
 
 static portMUX_TYPE  s_sleep_mux   = portMUX_INITIALIZER_UNLOCKED;
 static int64_t       s_deadline_us = 0;   /* esp_timer time to wake; 0 = until woken */
@@ -190,8 +191,11 @@ static void sleep_now(void)
             } else {
                 snprintf(msg, sizeof(msg), "{\"connected\":false,\"sleeping\":true}");
             }
-            device_mqtt_publish_status(msg, 1);
-            vTaskDelay(pdMS_TO_TICKS(200));
+            /* Wait for the broker to confirm it: the radio goes off next,
+               and a message that is still queued would be lost with it. */
+            if (!device_mqtt_publish_status_wait(msg, 1, SLEEP_ANNOUNCE_TIMEOUT_MS)) {
+                ESP_LOGW(TAG, "sleep announcement was not acknowledged");
+            }
         }
 
         device_mqtt_suspend();

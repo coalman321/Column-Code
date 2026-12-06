@@ -28,6 +28,12 @@ esp_err_t device_mqtt_publish_status(const char *payload, int retain);
 
 /* While set, the status published on (re)connect carries "sleeping":true so
    the server knows the node is only awake for a sleep check-in. */
+/* Publish on the status topic at QoS 1 and wait until the broker has
+   acknowledged it. Use before switching the radio off: a message that is only
+   queued is lost when WiFi stops. Returns false on timeout or if not connected. */
+bool device_mqtt_publish_status_wait(const char *payload, int retain,
+                                     uint32_t timeout_ms);
+
 void device_mqtt_set_sleeping(bool sleeping);
 
 /* Stop the MQTT client (cancels reconnect timers) before light sleep. */
