@@ -17,3 +17,7 @@ void color_get(uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *w);
 
 /* Temporarily disable flicker (useful during OTA updates). */
 void color_disable_flicker(void);
+
+/* Blank the LEDs for sleep (true) or restore the last color (false). Colors
+   received over MQTT while blanked are remembered and applied on restore. */
+void color_set_blanked(bool blanked);

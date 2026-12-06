@@ -61,6 +61,22 @@ menu "Column Firmware Configuration"
             Enable if the wakeup pin is pulled high and driven low to trigger
             (e.g. a button to GND with internal pull-up). Disable for active high.
 
+    config SLEEP_CHECKIN_MINUTES
+        int "Default sleep check-in interval (minutes)"
+        default 30
+        range 1 720
+        help
+            During a timed sleep the device wakes this often to ask the server
+            whether its wake time still stands. The server normally sends its
+            own interval with the sleep command; this is used when it does not.
+
+    config SLEEP_MAX_HOURS
+        int "Longest timed sleep (hours)"
+        default 168
+        range 1 720
+        help
+            Timed sleep requests longer than this are clamped.
+
     config HEARTBEAT_INTERVAL_SECONDS
         int "Heartbeat interval (seconds)"
         default 30

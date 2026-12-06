@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone, timedelta
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 router = APIRouter(prefix="/clients")
 
@@ -23,6 +23,8 @@ def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
     _clients[mac] = now
     from app.db import save_client, save_battery_status, save_firmware_version
     save_client(mac, now)
+    from app import sleep
+    sleep.on_awake(mac)
 
     # Parse battery data and firmware version from heartbeat
     if data:
@@ -41,6 +43,11 @@ async def on_mqtt_status(mac: str, data: str) -> None:
         payload = json.loads(data)
     except Exception:
         return
+    if not isinstance(payload, dict):
+        return
+    from app import sleep
+    if await sleep.on_status(mac, payload):
+        return   # asleep or checking in — not online
     if not payload.get("connected"):
         return
     is_new = mac not in _clients
@@ -99,13 +106,37 @@ async def request_blink(mac: str) -> None:
     await publish(f"devices/{mac}/cmd", {"blink": True})
 
 
-@router.post("/sleep/{mac}", status_code=204)
-async def request_sleep(mac: str) -> None:
+@router.post("/sleep/{mac}")
+async def request_sleep(mac: str, body: dict | None = Body(default=None)):
+    """Put a device to sleep.
+
+    With no body it sleeps until its wake button is pressed. With
+    {"until": "<ISO 8601>", "checkin_minutes": N} it sleeps until that time,
+    checking in every N minutes (default SLEEP_CHECKIN_MINUTES). Posting a new
+    time to a device that is already asleep changes its wake time; it takes
+    effect at the next check-in."""
     mac = mac.upper()
     if mac not in _clients:
         raise HTTPException(status_code=404, detail="Unknown client")
-    from app.mqtt import publish
-    await publish(f"devices/{mac}/cmd", {"sleep": True})
+    from app import sleep
+    try:
+        until, checkin_s = sleep.parse_request(body)
+        return await sleep.request(mac, until, checkin_s)
+    except sleep.SleepError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+@router.delete("/sleep/{mac}")
+def cancel_sleep(mac: str):
+    """Cancel a timed sleep; the device wakes at its next check-in."""
+    mac = mac.upper()
+    if mac not in _clients:
+        raise HTTPException(status_code=404, detail="Unknown client")
+    from app import sleep
+    try:
+        return sleep.cancel(mac)
+    except sleep.SleepError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
 @router.delete("/{mac}", status_code=204)
@@ -114,6 +145,8 @@ def delete_client(mac: str) -> None:
     if mac not in _clients:
         raise HTTPException(status_code=404, detail="Unknown client")
     del _clients[mac]
+    from app import sleep
+    sleep.forget(mac)
     from app.colors import remove_from_store
     from app.db import delete_color, delete_client as db_delete_client
     remove_from_store(mac)
@@ -126,6 +159,7 @@ def delete_client(mac: str) -> None:
 def list_clients():
     """List all devices (lightweight - just display name and connection status)."""
     from app.db import get_display_name
+    from app import sleep
     now = datetime.now(timezone.utc)
     devices = []
     for mac, ts in sorted(_clients.items()):
@@ -133,6 +167,7 @@ def list_clients():
         devices.append({
             "name": display_name or mac,  # use display_name if set, otherwise MAC
             "connected": (now - ts) < OFFLINE_AFTER,
+            "sleep": sleep.describe(mac),
         })
     return devices
 
@@ -159,6 +194,7 @@ def get_device_info(name: str):
     """Get full device info by display_name or MAC."""
     from app.db import get_display_name, load_battery_status, get_firmware_version
     from app.colors import get_color
+    from app import sleep
 
     mac = _find_mac_by_name(name)
     if not mac:
@@ -179,4 +215,5 @@ def get_device_info(name: str):
         "battery_mv": batt["battery_mv"] if batt else None,
         "color": color,
         "firmware_version": fw_version,
+        "sleep": sleep.describe(mac),
     }

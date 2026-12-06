@@ -3,6 +3,13 @@
   import ColorPicker from './ColorPicker.svelte';
   import type { RGBWColor } from './ColorPicker.svelte';
 
+  interface SleepInfo {
+    state: 'pending' | 'sleeping' | 'waking';
+    until: string | null;          /* ISO time the node wakes; null = until woken */
+    checkin_minutes: number;
+    next_checkin: string | null;
+  }
+
   interface Client {
     name: string;  /* display_name or MAC */
     mac?: string;
@@ -13,6 +20,7 @@
     battery_mv?: number | null;
     color?: RGBWColor;
     firmware_version?: string | null;
+    sleep?: SleepInfo | null;
   }
 
   let { presets = $bindable<any[]>([]), currentColor = $bindable<RGBWColor>({ r: 0, g: 0, b: 0, w: 0 }) } = $props();
@@ -72,6 +80,7 @@
           client.battery_percent = data.battery_percent;
           client.battery_mv = data.battery_mv;
           client.firmware_version = data.firmware_version;
+          client.sleep = data.sleep;
           if (data.color) {
             colors[data.mac] = data.color;
           }
@@ -104,15 +113,134 @@
     }, 150);
   }
 
-  async function requestSleep(name: string) {
+  /* ── sleep ──────────────────────────────────────────────────────────── */
+  const ALL = '__all__';
+  let sleepTarget       = $state<string | null>(null);   /* client name, ALL, or closed */
+  let sleepPopoverStyle = $state('');
+  let sleepUntilLocal   = $state('');                    /* datetime-local value */
+  let sleepCheckin      = $state('');                    /* minutes; '' = server default */
+  let sleepError        = $state<string | null>(null);
+
+  function toLocalInput(d: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+         + `T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function setSleepHours(hours: number) {
+    sleepUntilLocal = toLocalInput(new Date(Date.now() + hours * 3600_000));
+  }
+
+  function setSleepTomorrow(hour: number) {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(hour, 0, 0, 0);
+    sleepUntilLocal = toLocalInput(d);
+  }
+
+  function openSleep(target: string, e: MouseEvent) {
+    e.stopPropagation();
+    openMac = null; openAll = false;
+    if (sleepTarget === target) { sleepTarget = null; return; }
+    if (!listEl) return;
+    const btnRect  = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const listRect = listEl.getBoundingClientRect();
+    sleepPopoverStyle = `top:${btnRect.bottom - listRect.top + 8}px;right:${listRect.right - btnRect.right}px`;
+    const current = target === ALL ? null : clients.find(c => c.name === target)?.sleep;
+    if (current?.until) {
+      sleepUntilLocal = toLocalInput(new Date(current.until));
+      sleepCheckin = String(current.checkin_minutes);
+    } else {
+      setSleepHours(8);
+    }
+    sleepError = null;
+    sleepTarget = target;
+  }
+
+  function sleepTargets(): Client[] {
+    if (sleepTarget === ALL) return clients.filter(c => c.connected && c.mac && !c.sleep);
+    return clients.filter(c => c.name === sleepTarget && c.mac);
+  }
+
+  async function sendSleep(c: Client, body: object | null) {
+    const res = await fetch(`/clients/sleep/${c.mac}`, body ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    } : { method: 'POST' });
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => null))?.detail;
+      throw new Error(`${c.display_name || c.name}: ${detail || `HTTP ${res.status}`}`);
+    }
+    c.sleep = await res.json();
+  }
+
+  /* timed = true: sleep until the chosen time; false: until the wake button. */
+  async function submitSleep(timed: boolean) {
+    const targets = sleepTargets();
+    if (targets.length === 0) { sleepError = 'No clients to send to'; return; }
+    let body: Record<string, unknown> | null = null;
+    if (timed) {
+      const until = new Date(sleepUntilLocal);
+      if (isNaN(until.getTime())) { sleepError = 'Pick a wake time'; return; }
+      if (until.getTime() < Date.now() + 30_000) { sleepError = 'Wake time must be in the future'; return; }
+      body = { until: until.toISOString() };
+      if (sleepCheckin) body.checkin_minutes = Number(sleepCheckin);
+    }
+    const key = sleepTarget!;
+    sleepError = null;
+    if (key === ALL) sleepAllPending = true;
+    else sleepPending = { ...sleepPending, [key]: true };
+    try {
+      const results = await Promise.allSettled(targets.map(c => sendSleep(c, body)));
+      const failed = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[];
+      clients = [...clients];
+      if (failed.length) sleepError = failed.map(f => f.reason?.message ?? 'failed').join('; ');
+      else sleepTarget = null;
+    } finally {
+      if (key === ALL) sleepAllPending = false;
+      else sleepPending = { ...sleepPending, [key]: false };
+    }
+  }
+
+  async function cancelSleep(name: string) {
     const client = clients.find(c => c.name === name);
     if (!client?.mac) return;
+    sleepError = null;
     sleepPending = { ...sleepPending, [name]: true };
     try {
-      await fetch(`/clients/sleep/${client.mac}`, { method: 'POST' });
-    } catch { /* ignore */ } finally {
+      const res = await fetch(`/clients/sleep/${client.mac}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => null))?.detail;
+        throw new Error(detail || `HTTP ${res.status}`);
+      }
+      client.sleep = await res.json();
+      clients = [...clients];
+      sleepTarget = null;
+    } catch (e) {
+      sleepError = e instanceof Error ? e.message : 'Cancel failed';
+    } finally {
       sleepPending = { ...sleepPending, [name]: false };
     }
+  }
+
+  function clock(iso: string): string {
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  }
+
+  function sleepLabel(sl: SleepInfo): string {
+    if (sl.state === 'pending') return 'Going to sleep…';
+    if (sl.state === 'waking')  return sl.next_checkin ? `Waking by ${clock(sl.next_checkin)}` : 'Waking at next check-in';
+    return sl.until ? `Asleep · wakes ${clock(sl.until)}` : 'Asleep until woken';
+  }
+
+  function sleepTitle(sl: SleepInfo): string {
+    if (!sl.until) return 'Press the wake button on the node to wake it';
+    const next = sl.next_checkin ? `; next by ${clock(sl.next_checkin)}` : '';
+    return `Checks in every ${sl.checkin_minutes} min${next}. The wake button wakes it early.`;
   }
 
   async function deleteClient(name: string, connected: boolean) {
@@ -133,18 +261,6 @@
       error = e instanceof Error ? e.message : 'Delete failed';
     } finally {
       deletePending = { ...deletePending, [name]: false };
-    }
-  }
-
-  async function sleepAll() {
-    if (!confirm(`Send sleep request to all ${online} online client${online === 1 ? '' : 's'}?`)) return;
-    sleepAllPending = true;
-    try {
-      await Promise.allSettled(
-        clients.filter(c => c.connected && c.mac).map(c => fetch(`/clients/sleep/${c.mac!}`, { method: 'POST' }))
-      );
-    } finally {
-      sleepAllPending = false;
     }
   }
 
@@ -230,6 +346,7 @@
 
   function openAllPicker(e: MouseEvent) {
     e.stopPropagation();
+    sleepTarget = null;
     if (openAll) { openAll = false; return; }
     if (!listEl || !allSwatchEl) return;
     const swatchRect = allSwatchEl.getBoundingClientRect();
@@ -248,6 +365,7 @@
 
   function openPicker(mac: string, e: MouseEvent) {
     e.stopPropagation();
+    sleepTarget = null;
     if (openMac === mac) { openMac = null; return; }
     if (!listEl) return;
     const swatchRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -277,7 +395,7 @@
 
 </script>
 
-<svelte:window onclick={() => { openMac = null; openAll = false; }} />
+<svelte:window onclick={() => { openMac = null; openAll = false; sleepTarget = null; }} />
 
 <div class="client-list" bind:this={listEl}>
   <div class="toolbar">
@@ -300,9 +418,9 @@
       </button>
       <button
         class="sleep-btn"
-        onclick={sleepAll}
+        onclick={(e) => openSleep(ALL, e)}
         disabled={sleepAllPending || online === 0}
-        title="Send sleep request to all online clients"
+        title="Put all online clients to sleep"
       >{sleepAllPending ? '…' : 'Sleep All'}</button>
       <button
         bind:this={allSwatchEl}
@@ -326,7 +444,7 @@
     <ul>
       {#each clients as client}
         {@const color = client.mac ? colors[client.mac] : undefined}
-        <li class:online={client.connected} class:offline={!client.connected}>
+        <li class:online={client.connected && !client.sleep} class:offline={!client.connected && !client.sleep} class:sleeping={!!client.sleep}>
           <div class="dot"></div>
           <div class="left-group">
             {#if editingName === client.name}
@@ -383,6 +501,11 @@
                 v?
               </span>
               {/if}
+            {#if client.sleep}
+              <span class="sleep-badge" class:waking={client.sleep.state === 'waking'} title={sleepTitle(client.sleep)}>
+                {sleepLabel(client.sleep)}
+              </span>
+            {/if}
             <span class="time">{client.last_seen ? timeAgo(client.last_seen) : 'unknown'}</span>
             </div>
           <button
@@ -402,16 +525,16 @@
           <button
             class="blink-btn"
             onclick={() => triggerBlink(client.name)}
-            disabled={blinkPending[client.name] || !client.connected}
+            disabled={blinkPending[client.name] || !client.connected || !!client.sleep}
             aria-label="Blink {client.name}"
             title="Flash green for 5 seconds"
           >{blinkPending[client.name] ? '…' : '💡'}</button>
           <button
             class="sleep-btn"
-            onclick={() => requestSleep(client.name)}
-            disabled={sleepPending[client.name] || !client.connected}
+            onclick={(e) => openSleep(client.name, e)}
+            disabled={sleepPending[client.name] || !(client.connected || client.sleep?.until)}
             aria-label="Sleep {client.name}"
-            title="Send sleep request"
+            title={client.sleep?.until ? 'Change or cancel sleep' : 'Put to sleep'}
           >{sleepPending[client.name] ? '…' : 'Sleep'}</button>
           <button
             class="swatch"
@@ -436,6 +559,68 @@
         bind:value={currentColor as RGBWColor}
         onchange={(c) => putAllColor(c)}
       />
+    </div>
+  {/if}
+  {#if sleepTarget}
+    {@const target = sleepTarget}
+    {@const asleep = target === ALL ? null : clients.find(c => c.name === target)?.sleep}
+    {@const busy = target === ALL ? sleepAllPending : !!sleepPending[target]}
+    <div
+      class="popover sleep-popover"
+      style={sleepPopoverStyle}
+      onclick={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-label="Sleep"
+    >
+      <div class="sleep-title">
+        {#if target === ALL}Sleep all online clients{:else if asleep}Change wake time{:else}Sleep until{/if}
+      </div>
+      <div class="sleep-quick">
+        <button onclick={() => setSleepHours(1)}>1 h</button>
+        <button onclick={() => setSleepHours(4)}>4 h</button>
+        <button onclick={() => setSleepHours(8)}>8 h</button>
+        <button onclick={() => setSleepTomorrow(7)}>Tomorrow 07:00</button>
+      </div>
+      <label class="sleep-field">
+        Wake at
+        <input type="datetime-local" bind:value={sleepUntilLocal} />
+      </label>
+      <label class="sleep-field">
+        Check in with server every
+        <select bind:value={sleepCheckin}>
+          <option value="">Server default</option>
+          <option value="30">30 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="120">2 hours</option>
+          <option value="240">4 hours</option>
+          <option value="480">8 hours</option>
+        </select>
+      </label>
+      <p class="sleep-hint">
+        {#if asleep}
+          Takes effect at the node's next check-in{asleep.next_checkin ? ` (by ${clock(asleep.next_checkin)})` : ''}.
+        {:else}
+          Shorter check-ins react sooner to changes but use more battery.
+        {/if}
+      </p>
+      {#if sleepError}
+        <p class="error">{sleepError}</p>
+      {/if}
+      <div class="sleep-actions">
+        <button class="sleep-btn primary" onclick={() => submitSleep(true)} disabled={busy}>
+          {busy ? '…' : asleep ? 'Update wake time' : 'Sleep until then'}
+        </button>
+        {#if asleep}
+          <button class="sleep-btn" onclick={() => cancelSleep(target)} disabled={busy || asleep.state === 'waking'}>
+            Wake at next check-in
+          </button>
+        {:else}
+          <button class="sleep-btn" onclick={() => submitSleep(false)} disabled={busy}
+                  title="Sleeps until the wake button on the node is pressed">
+            Until woken
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
   {#if openMac}
@@ -558,6 +743,69 @@
 
   li.online  .dot { background: #4caf82; box-shadow: 0 0 6px #4caf8288; }
   li.offline .dot { background: #555; }
+  li.sleeping .dot { background: #6666aa; }
+  li.sleeping .name-btn { color: #888; }
+
+  .sleep-badge {
+    font-size: 0.75rem;
+    color: #aaaaee;
+    white-space: nowrap;
+    padding: 0.2rem 0.5rem;
+    background: rgba(136, 136, 204, 0.15);
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+
+  .sleep-badge.waking { color: #ffaa4a; background: rgba(255, 170, 74, 0.1); }
+
+  .sleep-popover {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    width: 17rem;
+  }
+
+  .sleep-title { font-weight: 600; }
+
+  .sleep-quick, .sleep-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .sleep-quick button {
+    padding: 0.2rem 0.5rem;
+    font-size: 0.75rem;
+    border: 1px solid #333;
+    border-radius: 4px;
+    background: #222;
+    color: #bbb;
+    cursor: pointer;
+  }
+
+  .sleep-quick button:hover { border-color: #6666aa; color: #aaaaee; }
+
+  .sleep-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: #888;
+  }
+
+  .sleep-field input, .sleep-field select {
+    padding: 0.3rem 0.4rem;
+    border: 1px solid #333;
+    border-radius: 4px;
+    background: #111;
+    color: #ddd;
+    font-size: 0.85rem;
+    color-scheme: dark;
+  }
+
+  .sleep-hint { margin: 0; font-size: 0.72rem; color: #666; }
+
+  .sleep-btn.primary { background: #2a2a44; border-color: #6666aa; color: #ccccff; }
 
   .left-group {
     display: flex;

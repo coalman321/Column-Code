@@ -74,6 +74,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE clients ADD COLUMN hue_offset REAL DEFAULT 0")
         if not _column_exists(conn, "clients", "firmware_version"):
             conn.execute("ALTER TABLE clients ADD COLUMN firmware_version TEXT")
+        if not _column_exists(conn, "clients", "sleep_state"):
+            conn.execute("ALTER TABLE clients ADD COLUMN sleep_state TEXT")
 
         conn.commit()
     finally:
@@ -179,6 +181,31 @@ def get_firmware_version(mac: str) -> str | None:
             (mac,),
         ).fetchone()
         return row["firmware_version"] if row else None
+    finally:
+        conn.close()
+
+
+def save_sleep_state(mac: str, state_json: str | None) -> None:
+    """Save (or clear, with None) the sleep schedule JSON for a device."""
+    conn = _connect()
+    try:
+        conn.execute(
+            "UPDATE clients SET sleep_state = ? WHERE mac = ?",
+            (state_json, mac),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def load_all_sleep_states() -> dict[str, str]:
+    """Load the sleep schedule JSON of every device that has one."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT mac, sleep_state FROM clients WHERE sleep_state IS NOT NULL"
+        ).fetchall()
+        return {row["mac"]: row["sleep_state"] for row in rows}
     finally:
         conn.close()
 

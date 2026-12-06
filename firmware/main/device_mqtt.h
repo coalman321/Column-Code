@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 typedef void (*mqtt_msg_handler_t)(const char *topic, int topic_len,
@@ -22,7 +23,17 @@ esp_err_t device_mqtt_publish(const char *topic, const char *payload,
 /* Returns true if the client is currently connected to the broker. */
 bool device_mqtt_is_connected(void);
 
-/* Stop the MQTT client (cancels reconnect timers) before light sleep,
-   then restart it after waking. */
+/* Publish payload to this device's devices/{mac}/status topic (QoS 1). */
+esp_err_t device_mqtt_publish_status(const char *payload, int retain);
+
+/* While set, the status published on (re)connect carries "sleeping":true so
+   the server knows the node is only awake for a sleep check-in. */
+void device_mqtt_set_sleeping(bool sleeping);
+
+/* Stop the MQTT client (cancels reconnect timers) before light sleep. */
 void device_mqtt_suspend(void);
-void device_mqtt_resume(void);
+
+/* Restart the client after waking: rediscovers the server, then waits up to
+   timeout_ms for the broker connection. Returns true if connected; if not,
+   the usual backoff reconnect keeps trying in the background. */
+bool device_mqtt_resume(uint32_t timeout_ms);

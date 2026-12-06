@@ -22,10 +22,12 @@ async def lifespan(app: FastAPI):
     from app.colors import load_from_db as load_colors
     from app.clients import load_from_db as load_clients
     from app.presets import load_from_db as load_presets
+    from app.sleep import load_from_db as load_sleep
     init_db()
     load_colors()
     load_clients()
     load_presets()
+    load_sleep()
     task = asyncio.create_task(mqtt_manager.run())
     yield
     task.cancel()

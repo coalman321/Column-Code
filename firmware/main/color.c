@@ -33,6 +33,12 @@ static uint8_t s_color_r = 0, s_color_g = 0, s_color_b = 0, s_color_w = 0;
 static bool s_flicker_enabled = false;
 static TaskHandle_t s_flicker_task = NULL;
 
+/* While blanked (asleep) the LEDs stay dark and incoming colors are only
+   remembered, to be applied on wake. */
+static bool    s_blanked = false;
+static uint8_t s_saved_r = 0, s_saved_g = 0, s_saved_b = 0, s_saved_w = 0;
+static bool    s_saved_flicker = false;
+
 /* ── RandomWave structure and functions ─────────────────────────────────── */
 typedef struct {
     int16_t min_value;
@@ -116,6 +122,11 @@ static void on_color_message(const char *topic, int topic_len,
             b = (uint8_t)jb->valueint, w = (uint8_t)jw->valueint;
     bool flicker = jflicker && cJSON_IsTrue(jflicker);
     cJSON_Delete(root);
+    if (s_blanked) {
+        s_saved_r = r; s_saved_g = g; s_saved_b = b; s_saved_w = w;
+        s_saved_flicker = flicker;
+        return;
+    }
     color_apply(r, g, b, w, flicker);
 }
 
@@ -274,4 +285,19 @@ void color_disable_flicker(void)
 {
     s_flicker_enabled = false;
     ESP_LOGI(TAG, "flicker disabled");
+}
+
+void color_set_blanked(bool blanked)
+{
+    if (blanked == s_blanked) return;
+    if (blanked) {
+        s_saved_r = s_color_r; s_saved_g = s_color_g;
+        s_saved_b = s_color_b; s_saved_w = s_color_w;
+        s_saved_flicker = s_flicker_enabled;
+        s_blanked = true;
+        color_apply(0, 0, 0, 0, false);
+    } else {
+        s_blanked = false;
+        color_apply(s_saved_r, s_saved_g, s_saved_b, s_saved_w, s_saved_flicker);
+    }
 }

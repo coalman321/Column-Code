@@ -34,7 +34,9 @@ typedef struct {
 
 static sub_t s_subs[MAX_SUBS];
 static int   s_nsubs     = 0;
-static bool  s_connected = false;
+static volatile bool s_connected = false;
+static volatile bool s_suspended = false;   /* client stopped for sleep     */
+static volatile bool s_sleeping  = false;   /* awake only for a sleep check-in */
 
 static esp_mqtt_client_handle_t s_client      = NULL;
 static EventGroupHandle_t       s_eg          = NULL;
@@ -117,6 +119,8 @@ static void reconnect_task(void *arg)
         }
 
         /* The server may have moved (new IP/port): rediscover before retrying. */
+        if (s_suspended) continue;   /* asleep — resume restarts the client */
+
         rediscover_server();
 
         esp_mqtt_client_reconnect(s_client);
@@ -136,16 +140,20 @@ static void mqtt_event_handler(void *arg,
         case MQTT_EVENT_CONNECTED:
             s_connected = true;
             s_delay_ms  = RECONNECT_DELAY_MIN_MS;   /* reset backoff on success */
-            esp_mqtt_client_publish(s_client, s_status_topic,
-                                    "{\"connected\":true}", 0, 1, 1);
+            /* Subscribe first so a reply to our status is not missed. */
             resubscribe_all();
+            esp_mqtt_client_publish(s_client, s_status_topic,
+                                    s_sleeping
+                                        ? "{\"connected\":true,\"sleeping\":true}"
+                                        : "{\"connected\":true}",
+                                    0, 1, 1);
             ESP_LOGI(TAG, "connected");
             break;
 
         case MQTT_EVENT_DISCONNECTED:
             s_connected = false;
             ESP_LOGW(TAG, "disconnected");
-            xEventGroupSetBits(s_eg, EG_DISCONNECTED);
+            if (!s_suspended) xEventGroupSetBits(s_eg, EG_DISCONNECTED);
             break;
 
         case MQTT_EVENT_DATA:
@@ -238,16 +246,32 @@ bool device_mqtt_is_connected(void)
     return s_connected;
 }
 
-void device_mqtt_suspend(void)
+esp_err_t device_mqtt_publish_status(const char *payload, int retain)
 {
-    esp_mqtt_client_stop(s_client);
+    return device_mqtt_publish(s_status_topic, payload, 1, retain);
 }
 
-void device_mqtt_resume(void)
+void device_mqtt_set_sleeping(bool sleeping)
 {
+    s_sleeping = sleeping;
+}
+
+void device_mqtt_suspend(void)
+{
+    s_suspended = true;
+    esp_mqtt_client_stop(s_client);
+    s_connected = false;
+}
+
+bool device_mqtt_resume(uint32_t timeout_ms)
+{
+    s_suspended = false;
+    s_delay_ms  = RECONNECT_DELAY_MIN_MS;
     rediscover_server();   /* IP may have changed while asleep */
     esp_mqtt_client_start(s_client);
-    /* After extended sleep, WiFi and MQTT broker may need time to reconnect.
-       Give 5 seconds for WiFi + MQTT handshake to complete. */
-    vTaskDelay(pdMS_TO_TICKS(5000));
+
+    for (uint32_t waited = 0; !s_connected && waited < timeout_ms; waited += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return s_connected;
 }

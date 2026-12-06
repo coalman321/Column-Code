@@ -12,6 +12,11 @@ Usage:
     python tools/sim_device.py --broker 192.168.1.100:1883  # explicit broker
     python tools/sim_device.py --mac AA:BB:CC:DD:EE:FF      # fixed MAC
     python tools/sim_device.py --heartbeat 1 --logs 3
+    python tools/sim_device.py --button-wake 120            # "press" the wake button after 2 min asleep
+
+Sleep is simulated too: on {"sleep_for": s, "checkin": s} the device goes
+quiet, checks in with the server after every check-in interval, and wakes when
+the server says so (or its own deadline passes with no answer).
 """
 
 import argparse
@@ -124,9 +129,16 @@ class SimDevice:
         broker_port: int,
         heartbeat_interval: float,
         log_interval: float,
+        button_wake: float = 0.0,
     ):
         self.mac = mac
-        self.firmware_version = "1.1.0-sim"
+        self.firmware_version = "1.2.0-sim"
+        self.button_wake = button_wake
+        self._asleep = threading.Event()      # set while sleeping (no heartbeats/logs)
+        self._reply = threading.Event()       # server answered a check-in
+        self._sleep_lock = threading.Lock()
+        self._deadline: float | None = None   # monotonic wake time; None = until woken
+        self._checkin = 1800.0
         self._battery_pct = random.randint(60, 100)
         self.heartbeat_interval = heartbeat_interval
         self.log_interval = log_interval
@@ -161,10 +173,12 @@ class SimDevice:
         if reason_code.is_failure:
             _log(self.mac, f"{RED}broker connect failed: {reason_code}{RESET}")
             return
-        client.publish(self._t_status, json.dumps({"connected": True}),
-                       qos=1, retain=True)
         client.subscribe(self._t_color, qos=1)
         client.subscribe(self._t_cmd,   qos=1)
+        status = {"connected": True}
+        if self._asleep.is_set():
+            status["sleeping"] = True
+        client.publish(self._t_status, json.dumps(status), qos=1, retain=True)
         _log(self.mac, f"{GREEN}connected to broker{RESET}")
 
     def _on_disconnect(self, _client, _userdata, _disconnect_flags, reason_code, _properties):
@@ -185,13 +199,90 @@ class SimDevice:
             _log(self.mac, f"{CYAN}color{RESET}     {swatch}  "
                            f"R={r:3d} G={g:3d} B={b:3d} W={w:3d}")
         elif msg.topic == self._t_cmd:
-            if payload.get("sleep"):
-                _log(self.mac, f"{YELLOW}cmd{RESET}       sleep requested")
+            if payload.get("sleep") and not self._asleep.is_set():
+                _log(self.mac, f"{YELLOW}cmd{RESET}       sleep until woken")
+                self._start_sleep(None, self._checkin)
+            if isinstance(payload.get("sleep_for"), (int, float)):
+                secs = max(0.0, float(payload["sleep_for"]))
+                checkin = max(1.0, float(payload.get("checkin", 1800)))
+                _log(self.mac, f"{YELLOW}cmd{RESET}       sleep_for={secs:.0f}s checkin={checkin:.0f}s")
+                if self._asleep.is_set():
+                    with self._sleep_lock:
+                        self._deadline = time.monotonic() + secs
+                        self._checkin = checkin
+                    self._reply.set()
+                elif secs >= 10:
+                    self._start_sleep(time.monotonic() + secs, checkin)
+
+    # ── Sleep ─────────────────────────────────────────────────────────────────
+
+    def _start_sleep(self, deadline: float | None, checkin: float) -> None:
+        with self._sleep_lock:
+            self._deadline = deadline
+            self._checkin = checkin
+        self._asleep.set()
+        threading.Thread(target=self._sleep_loop, daemon=True).start()
+
+    def _status(self, payload: dict, retain: bool) -> None:
+        self._client.publish(self._t_status, json.dumps(payload), qos=1, retain=retain)
+
+    def _sleep_loop(self) -> None:
+        """Mirror of sleep_now() in firmware/main/heartbeat.c."""
+        started = time.monotonic()
+        wake = "gpio"
+        while not self._stop.is_set():
+            with self._sleep_lock:
+                deadline, checkin = self._deadline, self._checkin
+            timed = deadline is not None
+            remaining = (deadline - time.monotonic()) if timed else 0.0
+            if timed and remaining < 10:
+                wake = "timer"
+                break
+
+            announce = {"connected": False, "sleeping": True}
+            if timed:
+                announce["wake_in"] = int(remaining)
+            self._status(announce, retain=True)
+            chunk = min(remaining, checkin) if timed else None
+            button = None
+            if self.button_wake > 0:
+                button = max(0.0, started + self.button_wake - time.monotonic())
+            nap = min(x for x in (chunk, button, 3600.0) if x is not None)
+            _log(self.mac, f"{DIM}asleep{RESET}    napping {nap:.0f}s"
+                           + (f" of {remaining:.0f}s" if timed else " (until woken)"))
+            if self._stop.wait(nap):
+                return
+            if button is not None and time.monotonic() >= started + self.button_wake:
+                _log(self.mac, f"{YELLOW}button{RESET}    wake button pressed")
+                break
+            if not timed:
+                continue
+
+            # Check in: ask the server how long is really left.
+            answered = False
+            for _ in range(3):
+                self._reply.clear()
+                with self._sleep_lock:
+                    left = max(0, int(self._deadline - time.monotonic()))
+                self._status({"connected": True, "sleeping": True,
+                              "checkin": True, "wake_in": left}, retain=False)
+                if self._reply.wait(3):
+                    answered = True
+                    break
+            if not answered:
+                _log(self.mac, f"{YELLOW}checkin{RESET}   no reply — keeping local wake time")
+
+        self._asleep.clear()
+        self._status({"connected": True, "wake": wake}, retain=True)
+        _log(self.mac, f"{GREEN}awake{RESET}     ({wake})")
 
     # ── Background threads ────────────────────────────────────────────────────
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.is_set():
+            if self._asleep.is_set():
+                self._stop.wait(0.2)
+                continue
             # Slowly drain, then "recharge", so the UI shows changing values.
             if random.random() < 0.05:
                 self._battery_pct = self._battery_pct - 1 if self._battery_pct > 5 else 100
@@ -208,6 +299,9 @@ class SimDevice:
 
     def _log_loop(self) -> None:
         while not self._stop.is_set():
+            if self._asleep.is_set():
+                self._stop.wait(0.2)
+                continue
             level, tag, template = random.choice(_LOG_POOL)
             message = _render_message(template)
             self._client.publish(
@@ -250,6 +344,8 @@ def main() -> None:
                         help="Heartbeat publish interval in seconds (default: 1)")
     parser.add_argument("--logs",      type=float, default=5.0,
                         help="Log publish interval in seconds (default: 5)")
+    parser.add_argument("--button-wake", type=float, default=0.0,
+                        help="Seconds asleep before a simulated wake-button press (0 = never)")
     parser.add_argument("--discover",  action="store_true",
                         help="Find the broker via mDNS (_mqtt._tcp) instead of --broker")
     args = parser.parse_args()
@@ -275,7 +371,8 @@ def main() -> None:
     print(f"\n{DIM}Press Ctrl-C to stop{RESET}\n")
 
     devices = [
-        SimDevice(mac, broker_host, broker_port, args.heartbeat, args.logs)
+        SimDevice(mac, broker_host, broker_port, args.heartbeat, args.logs,
+                  args.button_wake)
         for mac in macs
     ]
 
