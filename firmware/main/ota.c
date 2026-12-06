@@ -156,14 +156,22 @@ static void on_ota_message(const char *topic, int topic_len,
     cJSON_Delete(root);
 }
 
+void ota_set_server_url(const char *server_base_url)
+{
+    if (!server_base_url || strlen(server_base_url) >= sizeof(s_server_base_url)) {
+        return;
+    }
+    strncpy(s_server_base_url, server_base_url, sizeof(s_server_base_url) - 1);
+    s_server_base_url[sizeof(s_server_base_url) - 1] = '\0';
+}
+
 esp_err_t ota_init_mqtt(const char *server_base_url)
 {
     if (!server_base_url || strlen(server_base_url) >= sizeof(s_server_base_url)) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    strncpy(s_server_base_url, server_base_url, sizeof(s_server_base_url) - 1);
-    s_server_base_url[sizeof(s_server_base_url) - 1] = '\0';
+    ota_set_server_url(server_base_url);
 
     static char s_ota_topic[64];
     char mac[DEVICE_MAC_STR_LEN];
@@ -183,4 +191,9 @@ esp_err_t ota_trigger_update(void)
     }
 
     return ota_check_and_update(s_server_base_url);
+}
+
+const char *ota_get_server_url(void)
+{
+    return s_server_base_url;
 }

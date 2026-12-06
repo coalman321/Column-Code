@@ -12,20 +12,32 @@ menu "Column Firmware Configuration"
         help
             Password for the WiFi network.
 
+    config DISCOVERY_ENABLE
+        bool "Discover server via mDNS"
+        default y
+        help
+            Look up the _mqtt._tcp and _http._tcp services on the LAN at
+            startup (IP and ports). The URLs below are used only if discovery
+            fails and nothing is cached.
+
+    config DISCOVERY_TIMEOUT_MS
+        int "mDNS query timeout (ms)"
+        default 3000
+        range 500 10000
+
     config MQTT_BROKER_URL
-        string "MQTT Broker URL"
+        string "Fallback MQTT Broker URL"
         default "mqtt://192.168.1.1:1883"
         help
-            URL of the MQTT broker (e.g. mqtt://192.168.1.100:1883).
-            All real-time communication (color, heartbeat, logs, commands)
-            uses MQTT.
+            Fallback broker URL (e.g. mqtt://192.168.1.100:1883) used when
+            discovery is disabled or fails and nothing is cached.
 
     config SERVER_BASE_URL
-        string "HTTP Server Base URL (OTA only)"
+        string "Fallback HTTP Server Base URL (OTA only)"
         default "http://192.168.1.1:8000"
         help
-            Base URL of the HTTP server used only for OTA firmware updates
-            (/firmware/hash and /firmware/bin endpoints).
+            Fallback base URL of the HTTP server used only for OTA firmware
+            updates (/firmware/hash and /firmware/bin endpoints).
 
     config SERVER_TIMEOUT_MINUTES
         int "Server unreachable timeout (minutes)"

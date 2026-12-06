@@ -1,7 +1,9 @@
 idf_component_register(
-    SRCS "main.c" "wifi.c" "device_mqtt.c" "ota.c" "remote_log.c" "heartbeat.c" "color.c" "battery.c"
+    SRCS "main.c" "wifi.c" "device_mqtt.c" "ota.c" "remote_log.c" "heartbeat.c" "color.c" "battery.c" "discovery.c"
     INCLUDE_DIRS "."
     REQUIRES
+        mdns
+        lwip
         nvs_flash
         esp_wifi
         esp_event

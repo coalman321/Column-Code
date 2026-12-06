@@ -22,6 +22,19 @@ services:
     depends_on:
       - mosquitto
 
+  # Advertises _mqtt._tcp / _http._tcp so firmware nodes can find the server.
+  # Needs host networking (Linux) so multicast reaches the LAN.
+  discovery:
+    build:
+      context: ./tools
+      dockerfile: Dockerfile.mdns
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MQTT_BROKER_PORT: 1883
+      HTTP_PORT: 8000
+      # ADVERTISE_IP: 192.168.1.50   # override if auto-detection picks the wrong NIC
+
 volumes:
   mosquitto-data:
   backend-data:

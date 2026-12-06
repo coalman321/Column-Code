@@ -6,6 +6,8 @@
 #include "esp_log.h"
 #include "mqtt_client.h"   /* ESP-IDF MQTT component */
 #include "device_mac.h"
+#include "discovery.h"
+#include "ota.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -76,6 +78,23 @@ static void dispatch(const char *topic, int tlen, const char *data, int dlen)
     ESP_LOGD(TAG, "unhandled topic: %.*s", tlen, topic);
 }
 
+/* ── Rediscovery ─────────────────────────────────────────────────────────── */
+
+static char s_cur_uri[96];
+
+static void rediscover_server(void)
+{
+    char mqtt_url[96], http_url[96];
+    discovery_resolve(mqtt_url, sizeof(mqtt_url), http_url, sizeof(http_url));
+    ota_set_server_url(http_url);
+    if (strcmp(mqtt_url, s_cur_uri) != 0) {
+        ESP_LOGI(TAG, "broker changed: %s -> %s", s_cur_uri, mqtt_url);
+        if (esp_mqtt_client_set_uri(s_client, mqtt_url) == ESP_OK) {
+            strlcpy(s_cur_uri, mqtt_url, sizeof(s_cur_uri));
+        }
+    }
+}
+
 /* ── Reconnect task ──────────────────────────────────────────────────────── */
 
 static void reconnect_task(void *arg)
@@ -96,6 +115,9 @@ static void reconnect_task(void *arg)
         if (s_delay_ms > RECONNECT_DELAY_MAX_MS) {
             s_delay_ms = RECONNECT_DELAY_MAX_MS;
         }
+
+        /* The server may have moved (new IP/port): rediscover before retrying. */
+        rediscover_server();
 
         esp_mqtt_client_reconnect(s_client);
     }
@@ -179,8 +201,9 @@ esp_err_t device_mqtt_start(const char *broker_url)
 
     s_eg = xEventGroupCreate();
 
+    strlcpy(s_cur_uri, broker_url, sizeof(s_cur_uri));
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri              = broker_url,
+        .broker.address.uri              = s_cur_uri,
         .network.disable_auto_reconnect  = true,
         .session.last_will = {
             .topic   = s_status_topic,
@@ -222,6 +245,7 @@ void device_mqtt_suspend(void)
 
 void device_mqtt_resume(void)
 {
+    rediscover_server();   /* IP may have changed while asleep */
     esp_mqtt_client_start(s_client);
     /* After extended sleep, WiFi and MQTT broker may need time to reconnect.
        Give 5 seconds for WiFi + MQTT handshake to complete. */

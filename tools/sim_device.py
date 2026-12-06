@@ -99,6 +99,22 @@ def parse_broker(broker_str: str) -> tuple[str, int]:
     return s, 1883
 
 
+def discover_broker(timeout: float = 5.0) -> tuple[str, int]:
+    """Find the MQTT broker via mDNS/DNS-SD (_mqtt._tcp). Needs `zeroconf`."""
+    import socket
+    from zeroconf import Zeroconf
+
+    zc = Zeroconf()
+    try:
+        info = zc.get_service_info("_mqtt._tcp.local.", "column._mqtt._tcp.local.",
+                                   timeout=int(timeout * 1000))
+        if not info or not info.addresses:
+            raise SystemExit("mDNS discovery failed: no _mqtt._tcp service found")
+        return socket.inet_ntoa(info.addresses[0]), info.port
+    finally:
+        zc.close()
+
+
 # ── Simulated device ──────────────────────────────────────────────────────────
 class SimDevice:
     def __init__(
@@ -110,6 +126,8 @@ class SimDevice:
         log_interval: float,
     ):
         self.mac = mac
+        self.firmware_version = "1.1.0-sim"
+        self._battery_pct = random.randint(60, 100)
         self.heartbeat_interval = heartbeat_interval
         self.log_interval = log_interval
         self._stop = threading.Event()
@@ -174,8 +192,18 @@ class SimDevice:
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.is_set():
-            self._client.publish(self._t_heartbeat, "{}", qos=1)
-            _log(self.mac, f"{GREEN}heartbeat{RESET} →")
+            # Slowly drain, then "recharge", so the UI shows changing values.
+            if random.random() < 0.05:
+                self._battery_pct = self._battery_pct - 1 if self._battery_pct > 5 else 100
+            pct = self._battery_pct
+            mv = int(3300 + (pct / 100) * 900)  # ~3.3 V empty .. 4.2 V full
+            payload = {
+                "battery_percent": pct,
+                "battery_mv": mv,
+                "firmware_version": self.firmware_version,
+            }
+            self._client.publish(self._t_heartbeat, json.dumps(payload), qos=1)
+            _log(self.mac, f"{GREEN}heartbeat{RESET} → {pct}% {mv} mV  v{self.firmware_version}")
             self._stop.wait(self.heartbeat_interval)
 
     def _log_loop(self) -> None:
@@ -222,9 +250,14 @@ def main() -> None:
                         help="Heartbeat publish interval in seconds (default: 1)")
     parser.add_argument("--logs",      type=float, default=5.0,
                         help="Log publish interval in seconds (default: 5)")
+    parser.add_argument("--discover",  action="store_true",
+                        help="Find the broker via mDNS (_mqtt._tcp) instead of --broker")
     args = parser.parse_args()
 
-    broker_host, broker_port = parse_broker(args.broker)
+    if args.discover:
+        broker_host, broker_port = discover_broker()
+    else:
+        broker_host, broker_port = parse_broker(args.broker)
 
     macs = []
     for i in range(args.devices):

@@ -257,6 +257,18 @@ def save_preset(name: str, r: int, g: int, b: int, w: int, flicker: bool = False
         conn.close()
 
 
+def update_preset(preset_id: int, r: int, g: int, b: int, w: int, flicker: bool = False) -> None:
+    conn = _connect()
+    try:
+        conn.execute(
+            "UPDATE presets SET r = ?, g = ?, b = ?, w = ?, flicker = ? WHERE id = ?",
+            (r, g, b, w, 1 if flicker else 0, preset_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def delete_preset(preset_id: int) -> None:
     conn = _connect()
     try:

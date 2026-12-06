@@ -94,11 +94,20 @@ Under **Column Firmware Configuration** set:
 |---|---|---|
 | `WIFI_SSID` | WiFi network name | `myssid` |
 | `WIFI_PASSWORD` | WiFi password | `mypassword` |
-| `SERVER_BASE_URL` | HTTP server base URL | `http://192.168.1.1:8000` |
-| `HTTP_POLL_INTERVAL_MS` | Poll interval in ms | `5000` |
+| `DISCOVERY_ENABLE` | Find the server via mDNS at startup | enabled |
+| `MQTT_BROKER_URL` | Fallback broker URL (used if discovery fails) | `mqtt://192.168.1.1:1883` |
+| `SERVER_BASE_URL` | Fallback HTTP/OTA base URL | `http://192.168.1.1:8000` |
 | `SERVER_TIMEOUT_MINUTES` | Minutes before light sleep | `10` |
 | `WAKEUP_GPIO_PIN` | GPIO pin to wake from sleep | `9` (BOOT button) |
 | `WAKEUP_GPIO_ACTIVE_LOW` | Wakeup pin is active low | enabled |
+
+### Server discovery
+
+Nodes look up `_mqtt._tcp` and `_http._tcp` via mDNS at startup (and on
+reconnect/wake) to get the server IP and ports; the last result is cached in
+NVS and the Kconfig URLs are the final fallback. The `discovery` service in
+`docker-compose.yml` (host networking, Linux) advertises both services.
+Test from a simulated device with `python tools/sim_device.py --discover`.
 
 ### Build
 

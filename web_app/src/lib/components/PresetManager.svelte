@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
+  import ColorPicker from './ColorPicker.svelte';
   import type { RGBWColor } from './ColorPicker.svelte';
 
   interface Preset {
@@ -28,6 +29,60 @@
   let showForm = $state(false);
   let presetName = $state('');
   let deleteConfirm = $state<number | null>(null);
+
+  // Preset color editing
+  let editingId = $state<number | null>(null);
+  let editColor = $state<RGBWColor>({ r: 0, g: 0, b: 0, w: 0, flicker: false });
+  let editStyle = $state('');
+  let editTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function openEditor(preset: Preset, e: MouseEvent) {
+    e.stopPropagation();
+    if (editingId === preset.id) {
+      editingId = null;
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).closest('.preset-tile')!.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320));
+    editStyle = `top:${rect.bottom + 8}px;left:${left}px`;
+    editColor = { r: preset.r, g: preset.g, b: preset.b, w: preset.w, flicker: preset.flicker ?? false };
+    editingId = preset.id;
+  }
+
+  function saveEdit(id: number, color: RGBWColor) {
+    // Called from ColorPicker's effect: untrack so we don't subscribe to (and
+    // then rewrite) `presets` inside that effect, which loops forever.
+    untrack(() => applyEdit(id, color));
+  }
+
+  function applyEdit(id: number, color: RGBWColor) {
+    const cur = presets.find((p) => p.id === id);
+    const flicker = color.flicker ?? false;
+    if (
+      !cur ||
+      (cur.r === color.r && cur.g === color.g && cur.b === color.b && cur.w === color.w && (cur.flicker ?? false) === flicker)
+    ) {
+      return;
+    }
+    // Reflect immediately in the tile, persist after a short debounce.
+    presets = presets.map((p) =>
+      p.id === id ? { ...p, r: color.r, g: color.g, b: color.b, w: color.w, flicker: color.flicker ?? false } : p
+    );
+    clearTimeout(editTimer);
+    editTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/presets/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ r: color.r, g: color.g, b: color.b, w: color.w, flicker: color.flicker ?? false }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        onPresetsChanged?.();
+      } catch (e) {
+        error = e instanceof Error ? e.message : 'Failed to update preset';
+      }
+    }, 150);
+  }
 
   // Rainbow cycle state
   let cycleStatus = $state({ cycling: false, current_hue: 0, step_size: 1, brightness: 255 });
@@ -187,6 +242,11 @@
   });
 </script>
 
+<svelte:window
+  onclick={() => (editingId = null)}
+  onkeydown={(e) => e.key === 'Escape' && (editingId = null)}
+/>
+
 <div class="preset-manager">
   <div class="header">
     <h3>Color Presets</h3>
@@ -300,6 +360,15 @@
                 {/if}
               </div>
               <button
+                class="tile-edit"
+                onclick={(e) => openEditor(preset, e)}
+                disabled={loading}
+                aria-label="Edit color of {preset.name}"
+                title="Edit color"
+              >
+                ✎
+              </button>
+              <button
                 class="tile-delete"
                 onclick={(e) => {
                   e.stopPropagation();
@@ -315,6 +384,20 @@
         </li>
       {/each}
     </ul>
+  {/if}
+
+  {#if editingId !== null}
+    {@const id = editingId}
+    <div
+      class="popover"
+      style={editStyle}
+      onclick={(e) => e.stopPropagation()}
+      role="dialog"
+      tabindex="-1"
+      aria-label="Edit preset color"
+    >
+      <ColorPicker bind:value={editColor} onchange={(c) => saveEdit(id, c)} />
+    </div>
   {/if}
 </div>
 
@@ -490,8 +573,42 @@
     transition: background 0.2s;
   }
 
-  .preset-tile:hover .tile-delete {
+  .tile-edit {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #ccc;
+    cursor: pointer;
+    font-size: 0.75rem;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.2s;
+  }
+
+  .tile-edit:hover:not(:disabled) {
+    background: rgba(60, 60, 60, 0.9);
+  }
+
+  .preset-tile:hover .tile-delete,
+  .preset-tile:hover .tile-edit {
     display: flex;
+  }
+
+  .popover {
+    position: fixed;
+    z-index: 200;
+    background: #1a1a1a;
+    border: 1px solid #333;
+    border-radius: 8px;
+    padding: 0.75rem;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
   }
 
   .tile-delete:hover:not(:disabled) {

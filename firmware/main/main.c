@@ -11,6 +11,7 @@
 #include "color.h"
 #include "battery.h"
 #include "device_mqtt.h"
+#include "discovery.h"
 
 static const char *TAG = "main";
 
@@ -47,7 +48,7 @@ static void ota_task(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(10000));
     while (1) {
-        esp_err_t err = ota_check_and_update(CONFIG_SERVER_BASE_URL);
+        esp_err_t err = ota_check_and_update(ota_get_server_url());
         vTaskDelay(err == ESP_OK ? OTA_INTERVAL_TICKS
                                  : pdMS_TO_TICKS(SERVER_RETRY_INTERVAL_MS));
     }
@@ -65,15 +66,21 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_init_sta());
     ESP_LOGI(TAG, "WiFi ready");
 
+    /* Find the server on the LAN (falls back to Kconfig URLs). */
+    static char mqtt_url[96];
+    static char http_url[96];
+    ESP_ERROR_CHECK(discovery_init());
+    discovery_resolve(mqtt_url, sizeof(mqtt_url), http_url, sizeof(http_url));
+
     /* Register MQTT subscriptions before connecting — they are re-applied
        automatically on every (re)connect in device_mqtt. */
     remote_log_init();
     ESP_ERROR_CHECK(battery_init());
     ESP_ERROR_CHECK(color_init());
-    ESP_ERROR_CHECK(ota_init_mqtt(CONFIG_SERVER_BASE_URL));
+    ESP_ERROR_CHECK(ota_init_mqtt(http_url));
     heartbeat_start();
 
-    ESP_ERROR_CHECK(device_mqtt_start(CONFIG_MQTT_BROKER_URL));
+    ESP_ERROR_CHECK(device_mqtt_start(mqtt_url));
 
     xTaskCreate(server_watchdog_task, "srv_wdog", 4096, NULL, 4, NULL);
     xTaskCreate(ota_task, "ota", 8192, NULL, 4, NULL);

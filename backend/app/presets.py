@@ -67,6 +67,24 @@ def create_preset(req: CreatePresetRequest) -> Preset:
     return Preset(**preset)
 
 
+class UpdatePresetRequest(BaseModel):
+    r: int = Field(0, ge=0, le=255)
+    g: int = Field(0, ge=0, le=255)
+    b: int = Field(0, ge=0, le=255)
+    w: int = Field(0, ge=0, le=255)
+    flicker: bool = Field(False)
+
+
+@router.put("/{preset_id}")
+def update_preset(preset_id: int, req: UpdatePresetRequest) -> Preset:
+    if preset_id not in _store:
+        raise HTTPException(status_code=404, detail="Preset not found")
+    from app.db import update_preset as db_update_preset
+    db_update_preset(preset_id, req.r, req.g, req.b, req.w, req.flicker)
+    _store[preset_id].update(r=req.r, g=req.g, b=req.b, w=req.w, flicker=req.flicker)
+    return Preset(**_store[preset_id])
+
+
 @router.delete("/{preset_id}", status_code=204)
 def delete_preset(preset_id: int) -> None:
     if preset_id not in _store:
