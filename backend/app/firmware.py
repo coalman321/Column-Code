@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 router = APIRouter(prefix="/firmware")
 
 FIRMWARE_BIN = Path(__file__).parent.parent / "firmware" / "app.bin"
-FIRMWARE_VERSION = "1.2.3"  # Must match firmware/main/version.h
+FIRMWARE_VERSION = "1.2.4"  # Must match firmware/main/version.h
 
 _APP_DESC_MAGIC = struct.pack("<I", 0xABCD5432)
 

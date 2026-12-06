@@ -20,6 +20,14 @@ menu "Column Firmware Configuration"
             startup (IP and ports). The URLs below are used only if discovery
             fails and nothing is cached.
 
+    config DISCOVERY_INSTANCE
+        string "mDNS instance name of the server"
+        default "column"
+        help
+            Only services advertised under this instance name are used, so
+            other MQTT brokers or web servers on the LAN are ignored. Must
+            match DISCOVERY_NAME of the server's discovery service.
+
     config DISCOVERY_TIMEOUT_MS
         int "mDNS query timeout (ms)"
         default 3000

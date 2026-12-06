@@ -13,3 +13,7 @@ esp_err_t discovery_init(void);
    ESP_ERR_NOT_FOUND if the Kconfig fallbacks were used. */
 esp_err_t discovery_resolve(char *mqtt_url, size_t mqtt_len,
                             char *http_url, size_t http_len);
+/* How the last discovery_resolve() found the server: "mdns", "cache"
+   (mDNS failed, last known address used) or "fallback" (Kconfig URLs). */
+const char *discovery_last_source(void);
+

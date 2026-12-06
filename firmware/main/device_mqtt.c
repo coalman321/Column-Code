@@ -172,8 +172,8 @@ static void mqtt_event_handler(void *arg,
                          reset_reason_str());
                 esp_mqtt_client_publish(s_client, s_status_topic, msg, 0, 1, 1);
                 s_boot_reported = true;
-                ESP_LOGW(TAG, "connected after boot (reset reason: %s)",
-                         reset_reason_str());
+                ESP_LOGW(TAG, "connected after boot (reset reason: %s, server via %s)",
+                         reset_reason_str(), discovery_last_source());
                 break;
             }
             esp_mqtt_client_publish(s_client, s_status_topic,
@@ -181,7 +181,7 @@ static void mqtt_event_handler(void *arg,
                                         ? "{\"connected\":true,\"sleeping\":true}"
                                         : "{\"connected\":true}",
                                     0, 1, 1);
-            ESP_LOGI(TAG, "connected");
+            ESP_LOGI(TAG, "connected (server via %s)", discovery_last_source());
             break;
 
         case MQTT_EVENT_DISCONNECTED:

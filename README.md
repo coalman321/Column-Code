@@ -180,6 +180,9 @@ reconnect/wake) to get the server IP and ports; the last result is cached in
 NVS and the Kconfig URLs are the final fallback. The `discovery` service in
 `docker-compose.yml` (host networking, Linux) advertises both services.
 Test from a simulated device with `python tools/sim_device.py --discover`.
+The advertised services must carry a non-empty TXT record: the ESP-IDF mDNS
+parser discards any packet containing a zero-length record, so a service with
+no TXT properties is never resolved by the nodes.
 
 ### Build
 

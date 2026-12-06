@@ -36,11 +36,17 @@ def main() -> None:
     addr = socket.inet_aton(ip)
     server = f"{NAME}.local."
 
+    # The TXT record must not be empty: with no properties zeroconf sends a
+    # zero-length TXT, and the ESP-IDF mDNS parser drops the whole packet when
+    # it meets a zero-length record, so nodes never see the port and address.
+    props = {"name": NAME}
     infos = [
         ServiceInfo("_mqtt._tcp.local.", f"{NAME}._mqtt._tcp.local.",
-                    addresses=[addr], port=MQTT_PORT, server=server),
+                    addresses=[addr], port=MQTT_PORT, server=server,
+                    properties=props),
         ServiceInfo("_http._tcp.local.", f"{NAME}._http._tcp.local.",
-                    addresses=[addr], port=HTTP_PORT, server=server),
+                    addresses=[addr], port=HTTP_PORT, server=server,
+                    properties=props),
     ]
 
     zc = Zeroconf(ip_version=IPVersion.V4Only)
