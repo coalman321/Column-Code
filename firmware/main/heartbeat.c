@@ -15,6 +15,7 @@
 #include "battery.h"
 #include "version.h"
 #include "wifi.h"
+#include "crashlog.h"
 
 static const char *TAG = "heartbeat";
 
@@ -218,8 +219,9 @@ static void sleep_now(void)
 
         bool up = wifi_resume(WIFI_RESUME_TIMEOUT_MS) == ESP_OK;
         up = device_mqtt_resume(up ? MQTT_RESUME_TIMEOUT_MS : 0) && up;
-        ESP_LOGI(TAG, "woke (cause %d), server %s", (int)cause,
-                 up ? "reachable" : "unreachable");
+        ESP_LOGI(TAG, "woke (cause %d), server %s, min free stack %u bytes",
+                 (int)cause, up ? "reachable" : "unreachable",
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
         if (!by_timer) break;   /* button: stay awake */
 
@@ -243,12 +245,21 @@ static void sleep_now(void)
         snprintf(msg, sizeof(msg), "{\"connected\":true,\"wake\":\"%s\"}", wake);
         device_mqtt_publish_status(msg, 1);
     }
-    ESP_LOGI(TAG, "awake (%s)", wake);
+    ESP_LOGI(TAG, "awake (%s), min free stack %u bytes", wake,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
 static void heartbeat_task(void *arg)
 {
+    bool crash_reported = false;
+
     while (1) {
+        /* Once the log can reach the server, say why we last crashed. */
+        if (!crash_reported && device_mqtt_is_connected()) {
+            crash_reported = true;
+            crashlog_report();
+        }
+
         /* Read battery status and include in heartbeat */
         BatteryStatus batt = {0};
         cJSON *root = cJSON_CreateObject();
@@ -307,5 +318,8 @@ void heartbeat_start(void)
     configure_wakeup_gpio();
 
     ESP_LOGI(TAG, "heartbeat ready (mac=%s)", mac);
-    xTaskCreate(heartbeat_task, "heartbeat", 4096, NULL, 5, NULL);
+    /* The sleep loop runs here and, on every wake, goes through WiFi/MQTT
+       restart, mDNS discovery and the remote-log hook (≈1 kB of locals on its
+       own), so give it room. */
+    xTaskCreate(heartbeat_task, "heartbeat", 8192, NULL, 5, NULL);
 }

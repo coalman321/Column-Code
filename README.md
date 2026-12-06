@@ -153,6 +153,7 @@ the server owns the wake time:
 | `devices/{mac}/status` | node → server | `{"connected": false, "sleeping": true, "wake_in": 28790}` | Going to sleep (retained) |
 | `devices/{mac}/status` | node → server | `{"connected": true, "sleeping": true, "checkin": true, "wake_in": 27000}` | Check-in: "how long is left?" |
 | `devices/{mac}/status` | node → server | `{"connected": true, "wake": "timer"}` | Awake again (`timer` or `gpio`) |
+| `devices/{mac}/status` | node → server | `{"connected": true, "boot": true, "reset": "panic"}` | First connect after a restart, with the reset reason. If a timed sleep still has time to run, the server sends the node back to sleep |
 
 During a timed sleep the node wakes every check-in interval, rejoins WiFi and
 asks the server how long is left. The answer corrects drift in the node's sleep

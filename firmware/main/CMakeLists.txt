@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "wifi.c" "device_mqtt.c" "ota.c" "remote_log.c" "heartbeat.c" "color.c" "battery.c" "discovery.c"
+    SRCS "main.c" "wifi.c" "device_mqtt.c" "ota.c" "remote_log.c" "heartbeat.c" "color.c" "battery.c" "discovery.c" "crashlog.c"
     INCLUDE_DIRS "."
     REQUIRES
         mdns
@@ -18,3 +18,6 @@ idf_component_register(
         mqtt
         json
 )
+
+# crashlog.c records the panic before the stock handler runs.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include "sdkconfig.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "mqtt_client.h"   /* ESP-IDF MQTT component */
 #include "device_mac.h"
 #include "discovery.h"
@@ -37,6 +38,25 @@ static int   s_nsubs     = 0;
 static volatile bool s_connected = false;
 static volatile bool s_suspended = false;   /* client stopped for sleep     */
 static volatile bool s_sleeping  = false;   /* awake only for a sleep check-in */
+static bool          s_boot_reported = false;   /* first connect since reset */
+
+static const char *reset_reason_str(void)
+{
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:   return "poweron";
+        case ESP_RST_EXT:       return "ext";
+        case ESP_RST_SW:        return "sw";
+        case ESP_RST_PANIC:     return "panic";
+        case ESP_RST_INT_WDT:   return "int_wdt";
+        case ESP_RST_TASK_WDT:  return "task_wdt";
+        case ESP_RST_WDT:       return "wdt";
+        case ESP_RST_DEEPSLEEP: return "deepsleep";
+        case ESP_RST_BROWNOUT:  return "brownout";
+        case ESP_RST_USB:       return "usb";
+        case ESP_RST_JTAG:      return "jtag";
+        default:                return "unknown";
+    }
+}
 
 static esp_mqtt_client_handle_t s_client      = NULL;
 static EventGroupHandle_t       s_eg          = NULL;
@@ -142,6 +162,20 @@ static void mqtt_event_handler(void *arg,
             s_delay_ms  = RECONNECT_DELAY_MIN_MS;   /* reset backoff on success */
             /* Subscribe first so a reply to our status is not missed. */
             resubscribe_all();
+            if (!s_boot_reported) {
+                /* First connect since reset. "boot" lets the server tell a
+                   restart from a wake-up, and send us back to sleep if a
+                   timed sleep was still running when we reset. */
+                char msg[80];
+                snprintf(msg, sizeof(msg),
+                         "{\"connected\":true,\"boot\":true,\"reset\":\"%s\"}",
+                         reset_reason_str());
+                esp_mqtt_client_publish(s_client, s_status_topic, msg, 0, 1, 1);
+                s_boot_reported = true;
+                ESP_LOGW(TAG, "connected after boot (reset reason: %s)",
+                         reset_reason_str());
+                break;
+            }
             esp_mqtt_client_publish(s_client, s_status_topic,
                                     s_sleeping
                                         ? "{\"connected\":true,\"sleeping\":true}"

@@ -184,11 +184,36 @@ def on_awake(mac: str) -> None:
     _clear(mac)
 
 
+async def _resume_after_boot(mac: str, payload: dict) -> bool:
+    """The node restarted (crash, brownout, power cycle) rather than waking.
+    If its timed sleep still has time to run, send it straight back; a restart
+    wipes the node's own copy of the plan. Returns True if it was re-sent."""
+    from app.mqtt import publish
+    st = _state.get(mac)
+    until = _until(st) if st else None
+    now = _now()
+    if st is None or st["state"] == "waking" or until is None \
+            or until - now <= max(WAKE_SLACK, MIN_SLEEP):
+        return False
+    remaining = int((until - now).total_seconds())
+    logger.warning("%s restarted (%s) with %d s of sleep left — sending it back",
+                   mac, payload.get("reset", "?"), remaining)
+    # "pending" so the heartbeats it sends on its way down do not clear this.
+    st.update(state="pending", requested_at=now.isoformat(),
+              last_contact=now.isoformat(), node_checkin_s=st["checkin_s"])
+    _save(mac)
+    await publish(f"devices/{mac}/cmd",
+                  {"sleep_for": remaining, "checkin": st["checkin_s"]})
+    return True
+
+
 async def on_status(mac: str, payload: dict) -> bool:
     """Handle a devices/{mac}/status message. Returns True if it was a
     sleep message (the node is not to be treated as online)."""
     from app.mqtt import publish
     if not payload.get("sleeping"):
+        if payload.get("boot") and await _resume_after_boot(mac, payload):
+            return True
         if payload.get("connected"):
             if payload.get("wake"):
                 logger.info("%s woke (%s)", mac, payload["wake"])

@@ -28,21 +28,29 @@ static const char *level_char_to_str(char c)
     }
 }
 
-/* Intercepts every ESP_LOGx call, writes to serial, then forwards to MQTT. */
+static void forward_to_mqtt(const char *fmt, va_list args);
+
+/* Intercepts every ESP_LOGx call, writes to serial, then forwards to MQTT.
+   This runs on the stack of whichever task is logging, including small system
+   tasks such as the event loop, so it must stay light: the ~1 kB of buffers
+   lives in forward_to_mqtt() and is only paid for when a line is forwarded. */
 static int log_vprintf_hook(const char *fmt, va_list args)
 {
     va_list args_copy;
     va_copy(args_copy, args);
     int ret = vprintf(fmt, args);   /* serial output — consumes args */
 
-    if (!s_ready || s_in_hook || !device_mqtt_is_connected()) {
-        va_end(args_copy);
-        return ret;
+    if (s_ready && !s_in_hook && device_mqtt_is_connected()) {
+        forward_to_mqtt(fmt, args_copy);
     }
-
-    char buf[512];
-    vsnprintf(buf, sizeof(buf), fmt, args_copy);
     va_end(args_copy);
+    return ret;
+}
+
+static __attribute__((noinline)) void forward_to_mqtt(const char *fmt, va_list args)
+{
+    char buf[512];
+    vsnprintf(buf, sizeof(buf), fmt, args);
 
     /* Parse the formatted ESP-IDF log line:
        [optional ANSI escape] LEVEL_CHAR (timestamp) TAG: message [optional ANSI reset] \n */
@@ -57,7 +65,7 @@ static int log_vprintf_hook(const char *fmt, va_list args)
     char level_char = *p++;
     if (level_char != 'E' && level_char != 'W' && level_char != 'I' &&
         level_char != 'D' && level_char != 'V') {
-        return ret;
+        return;
     }
     const char *level = level_char_to_str(level_char);
 
@@ -88,13 +96,11 @@ static int log_vprintf_hook(const char *fmt, va_list args)
     if (end - message >= 4 && memcmp(end - 4, "\033[0m", 4) == 0) end -= 4;
     *end = '\0';
 
-    if (tag[0] == '\0' || message[0] == '\0') return ret;
+    if (tag[0] == '\0' || message[0] == '\0') return;
 
     s_in_hook = true;
     remote_log_post(level, tag, message);
     s_in_hook = false;
-
-    return ret;
 }
 
 void remote_log_init(void)
