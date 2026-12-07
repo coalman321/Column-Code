@@ -18,34 +18,58 @@
   let levelFilter = $state('');
   let autoRefresh = $state(true);
 
-  /* Level filtering is client-side; MAC filtering is server-side. */
-  let filtered = $derived(
-    (levelFilter ? logs.filter(l => l.level === levelFilter) : logs).toReversed()
-  );
+  /* Level filtering is client-side; MAC filtering is server-side.
+     Each row gets a stable key (the API has no id) so that when new lines
+     arrive the existing rows stay put and only the new ones are inserted,
+     instead of every row being rewritten with its neighbour's content. */
+  let filtered = $derived.by(() => {
+    const seen = new Map<string, number>();
+    const rows = (levelFilter ? logs.filter(l => l.level === levelFilter) : logs).map(entry => {
+      const base = `${entry.received_at}|${entry.mac}|${entry.tag}|${entry.message}`;
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return { entry, key: n ? `${base}#${n}` : base };
+    });
+    return rows.reverse();
+  });
 
   /* Populate the MAC dropdown from logs already in memory. */
   let knownMacs = $derived([...new Set(logs.map(l => l.mac))].sort());
 
-  async function fetchLogs() {
-    loading = true;
-    error = null;
+  let fetchSeq = 0;
+  let lastSig = '';
+
+  /* Only a manual refresh or a filter change shows "Loading…"; the 5-second
+     background refresh is silent, and leaves the table alone when nothing
+     new has arrived. */
+  async function fetchLogs(manual = false) {
+    const seq = ++fetchSeq;
+    if (manual) loading = true;
     try {
       const params = new URLSearchParams({ limit: '500' });
       if (macFilter) params.set('mac', macFilter);
       const res = await fetch(`/logs/?${params}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      logs = await res.json();
+      const next: LogEntry[] = await res.json();
+      if (seq !== fetchSeq) return;   /* a newer request has taken over */
+      const last = next[next.length - 1];
+      const sig = `${macFilter}|${next.length}|${next[0]?.received_at}|${last?.received_at}|${last?.message}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        logs = next;
+      }
+      error = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Fetch failed';
+      if (seq === fetchSeq) error = e instanceof Error ? e.message : 'Fetch failed';
     } finally {
-      loading = false;
+      if (seq === fetchSeq) loading = false;
     }
   }
 
   /* Re-fetch when MAC filter changes. */
   $effect(() => {
     macFilter; // track
-    fetchLogs();
+    fetchLogs(true);
   });
 
   onMount(() => {
@@ -91,7 +115,7 @@
         <input type="checkbox" bind:checked={autoRefresh} />
         Auto-refresh
       </label>
-      <button onclick={() => fetchLogs()} disabled={loading}>
+      <button onclick={() => fetchLogs(true)} disabled={loading}>
         {loading ? 'Loading…' : 'Refresh'}
       </button>
     </div>
@@ -120,7 +144,7 @@
             </td>
           </tr>
         {/if}
-        {#each filtered as entry}
+        {#each filtered as { entry, key } (key)}
           <tr>
             <td class="mono nowrap">{fmt(entry.received_at)}</td>
             <td class="mono nowrap">{entry.mac}</td>
@@ -216,10 +240,20 @@
   button:disabled { opacity: 0.5; cursor: default; }
 
   /* ── table ── */
+  /* Fixed-height scroll area: the page no longer grows and shrinks with the
+     number of log lines, and the header stays visible while scrolling. */
   .table-wrap {
-    overflow-x: auto;
+    overflow: auto;
+    height: 60vh;
+    min-height: 16rem;
     border: 1px solid #2a2a2a;
     border-radius: 6px;
+  }
+
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
   }
 
   table {

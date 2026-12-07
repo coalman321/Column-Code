@@ -49,45 +49,62 @@
   let editingValue    = $state('');
   let renamePending   = $state<Record<string, boolean>>({});
 
-  async function fetchClients() {
-    loading = true;
-    error = null;
+  let loaded = false;   /* first fetch finished */
+  let fetchSeq = 0;
+
+  /* Refresh the list. The summary and every client's details are fetched
+     first and applied in one assignment, merged over what is already shown,
+     so rows keep their battery / firmware / last-seen values while a refresh
+     is in flight instead of blanking and filling in one by one. Only a
+     manual refresh (or the first load) shows the "Loading…" state. */
+  async function fetchClients(manual = false) {
+    const seq = ++fetchSeq;
+    if (manual || !loaded) loading = true;
     try {
       const res = await fetch('/clients/');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      clients = await res.json();
-      // Fetch detailed info for each client
-      for (const c of clients) {
-        fetchDeviceInfo(c.name);
+      const list: Client[] = await res.json();
+      const details = await Promise.all(list.map(c => fetchDeviceInfo(c.name)));
+      if (seq !== fetchSeq) return;   /* a newer refresh has taken over */
+
+      const prev = new Map(clients.map(c => [c.name, c]));
+      const next = list.map((c, i) => ({ ...prev.get(c.name), ...c, ...(details[i] ?? {}) }));
+      if (JSON.stringify(next) !== JSON.stringify(clients)) clients = next;
+
+      for (const d of details) {
+        if (d?.mac && d.color && JSON.stringify(colors[d.mac]) !== JSON.stringify(d.color)) {
+          colors[d.mac] = d.color;
+        }
       }
+      error = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Fetch failed';
+      if (seq === fetchSeq) error = e instanceof Error ? e.message : 'Fetch failed';
     } finally {
-      loading = false;
+      if (seq === fetchSeq) {
+        loaded = true;
+        loading = false;
+      }
     }
   }
 
-  async function fetchDeviceInfo(name: string) {
+  async function fetchDeviceInfo(name: string): Promise<Partial<Client> | null> {
     try {
       const res = await fetch(`/clients/${encodeURIComponent(name)}`);
-      if (res.ok) {
-        const data = await res.json();
-        const client = clients.find(c => c.name === name);
-        if (client) {
-          client.mac = data.mac;
-          client.display_name = data.display_name;
-          client.last_seen = data.last_seen;
-          client.battery_percent = data.battery_percent;
-          client.battery_mv = data.battery_mv;
-          client.firmware_version = data.firmware_version;
-          client.sleep = data.sleep;
-          if (data.color) {
-            colors[data.mac] = data.color;
-          }
-          clients = [...clients];
-        }
-      }
-    } catch {}
+      if (!res.ok) return null;
+      const data = await res.json();
+      return {
+        mac: data.mac,
+        display_name: data.display_name,
+        last_seen: data.last_seen,
+        battery_percent: data.battery_percent,
+        battery_mv: data.battery_mv,
+        firmware_version: data.firmware_version,
+        sleep: data.sleep,
+        color: data.color,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async function fetchCurrentFirmwareVersion() {
@@ -413,7 +430,7 @@
         <input type="checkbox" bind:checked={autoRefresh} />
         Auto-refresh
       </label>
-      <button onclick={() => fetchClients()} disabled={loading}>
+      <button onclick={() => fetchClients(true)} disabled={loading}>
         {loading ? 'Loading…' : 'Refresh'}
       </button>
       <button
@@ -442,7 +459,7 @@
     <p class="empty">No clients have connected yet.</p>
   {:else}
     <ul>
-      {#each clients as client}
+      {#each clients as client (client.name)}
         {@const color = client.mac ? colors[client.mac] : undefined}
         <li class:online={client.connected && !client.sleep} class:offline={!client.connected && !client.sleep} class:sleeping={!!client.sleep}>
           <div class="dot"></div>
