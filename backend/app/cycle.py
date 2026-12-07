@@ -61,7 +61,7 @@ async def _cycle_loop():
             _last_update = now
 
             # Publish to all connected devices with per-device offset
-            for mac in _clients:
+            for mac in list(_clients):
                 offset = get_hue_offset(mac)
                 device_hue = (_current_hue + offset) % 360.0
                 color = _hue_to_rgb(device_hue, _brightness)

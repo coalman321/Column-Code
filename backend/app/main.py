@@ -28,13 +28,15 @@ async def lifespan(app: FastAPI):
     load_clients()
     load_presets()
     load_sleep()
-    task = asyncio.create_task(mqtt_manager.run())
+    from app import clients, legacy_ids
+    tasks = [
+        asyncio.create_task(mqtt_manager.run()),
+        asyncio.create_task(legacy_ids.sweep_loop(clients._clients)),
+    ]
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan)

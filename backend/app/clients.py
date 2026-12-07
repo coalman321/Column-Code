@@ -18,11 +18,25 @@ def load_from_db() -> None:
 
 # ── MQTT callbacks (called from mqtt.py dispatcher) ───────────────────────
 
-def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
+async def _on_new_client(mac: str) -> None:
+    """First sight of a device: carry over what was stored under the ID its
+    old firmware used (see legacy_ids), else give it the last colour set."""
+    from app import legacy_ids
+    from app.colors import get_last_color
+    from app.mqtt import publish
+    color = legacy_ids.adopt(mac, _clients) or get_last_color()
+    if color is not None:
+        await publish(f"devices/{mac}/color", color, retain=True)
+
+
+async def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
+    is_new = mac not in _clients
     now = datetime.now(timezone.utc)
     _clients[mac] = now
     from app.db import save_client, save_battery_status, save_firmware_version
     save_client(mac, now)
+    if is_new:
+        await _on_new_client(mac)
     from app import sleep
     sleep.on_awake(mac)
 
@@ -56,11 +70,7 @@ async def on_mqtt_status(mac: str, data: str) -> None:
     from app.db import save_client
     save_client(mac, now)
     if is_new:
-        from app.colors import get_last_color
-        from app.mqtt import publish
-        last = get_last_color()
-        if last is not None:
-            await publish(f"devices/{mac}/color", last, retain=True)
+        await _on_new_client(mac)
 
 
 # ── HTTP endpoints (frontend-facing) ─────────────────────────────────────
@@ -182,7 +192,7 @@ def _find_mac_by_name(name: str) -> str | None:
         return name_upper
 
     # Check if it's a display_name match
-    for mac in _clients:
+    for mac in list(_clients):
         if get_display_name(mac) and get_display_name(mac).lower() == name.lower():
             return mac
 

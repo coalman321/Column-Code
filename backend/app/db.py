@@ -219,6 +219,43 @@ def delete_client(mac: str) -> None:
         conn.close()
 
 
+def copy_device_settings(src: str, dst: str, display_name: str | None) -> None:
+    """Give dst the hue offset and colour stored for src, and display_name.
+    Used when a device changes ID; dst must already have a clients row."""
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            UPDATE clients
+            SET display_name = ?,
+                hue_offset = (SELECT hue_offset FROM clients WHERE mac = ?)
+            WHERE mac = ?
+            """,
+            (display_name, src, dst),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO colors (mac, r, g, b, w, flicker, last_updated)
+            SELECT ?, r, g, b, w, flicker, last_updated FROM colors WHERE mac = ?
+            """,
+            (dst, src),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_device(mac: str) -> None:
+    """Remove every row stored for a device."""
+    conn = _connect()
+    try:
+        for table in ("clients", "colors", "battery_status"):
+            conn.execute(f"DELETE FROM {table} WHERE mac = ?", (mac,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def load_all_colors() -> list[dict]:
     conn = _connect()
     try:
