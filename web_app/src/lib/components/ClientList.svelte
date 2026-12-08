@@ -68,6 +68,7 @@
       const list: Client[] = await res.json();
       const details = await Promise.all(list.map(c => fetchDeviceInfo(c.name)));
       if (seq !== fetchSeq) return;   /* a newer refresh has taken over */
+      if (dragMac || orderPending) return;   /* don't reshuffle rows mid-reorder */
 
       const prev = new Map(clients.map(c => [c.name, c]));
       const next = list.map((c, i) => ({ ...prev.get(c.name), ...c, ...(details[i] ?? {}) }));
@@ -370,12 +371,120 @@
 
   function putAllColor(color: RGBWColor) {
     currentColor = color;
+    /* A colour for every device ends the rainbow cycle, which would
+       otherwise overwrite it. putColor is debounced, so the stop is sent
+       first; devices are not restored since they are about to be set. */
+    fetch('/cycle/stop?restore=false', { method: 'POST' }).catch(() => {});
     for (const c of clients) {
       if (c.mac) {
         colors[c.mac] = color;
         putColor(c.mac, color);
       }
     }
+  }
+
+  /* ── rainbow cycle order ────────────────────────────────────────────── */
+  /* The list is shown in cycle order: with N devices, each row sits 1/N of
+     the colour wheel after the one above it. */
+  let orderPending = $state(false);
+  let dragMac      = $state<string | null>(null);   /* row being dragged */
+  let dragY = 0;
+  let dragStartOrder = '';
+  let dragFrame = 0;
+
+  const orderKey = (list: Client[]) => list.map(c => c.mac).join(',');
+
+  async function saveOrder() {
+    orderPending = true;
+    try {
+      const res = await fetch('/cycle/order', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: clients.map(c => c.mac) }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e) {
+      error = e instanceof Error ? `Reorder failed: ${e.message}` : 'Reorder failed';
+      orderPending = false;
+      await fetchClients();
+    } finally {
+      orderPending = false;
+    }
+  }
+
+  function moveTo(from: number, to: number) {
+    const next = [...clients];
+    const [row] = next.splice(from, 1);
+    next.splice(to, 0, row);
+    clients = next;
+  }
+
+  /* Keyboard: arrow keys on the handle move the row one place. */
+  function moveClient(index: number, delta: number) {
+    const target = index + delta;
+    if (target < 0 || target >= clients.length || orderPending) return;
+    if (clients.some(c => !c.mac)) return;
+    ++fetchSeq;            /* drop any refresh already in flight */
+    moveTo(index, target);
+    saveOrder();
+  }
+
+  /* Dragging uses pointer events, so it works with a finger as well as a
+     mouse. The row follows the pointer by changing places with its
+     neighbours; the order is saved once, on release. */
+  function dragStart(e: PointerEvent, mac: string | undefined) {
+    if (!mac || orderPending || dragMac || clients.some(c => !c.mac)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    ++fetchSeq;
+    dragMac = mac;
+    dragY = e.clientY;
+    dragStartOrder = orderKey(clients);
+    window.addEventListener('pointermove', dragMove);
+    window.addEventListener('pointerup', dragEnd);
+    window.addEventListener('pointercancel', dragEnd);
+    dragFrame = requestAnimationFrame(dragTick);
+  }
+
+  function dragMove(e: PointerEvent) {
+    dragY = e.clientY;
+    dragReorder();
+  }
+
+  /* Scroll the page while the pointer is held near its top or bottom edge. */
+  function dragTick() {
+    if (!dragMac) return;
+    const edge = 56;
+    if (dragY < edge) window.scrollBy(0, -10);
+    else if (dragY > window.innerHeight - edge) window.scrollBy(0, 10);
+    dragReorder();
+    dragFrame = requestAnimationFrame(dragTick);
+  }
+
+  function dragReorder() {
+    if (!dragMac || !listEl) return;
+    const rows = [...listEl.querySelectorAll<HTMLElement>('li[data-mac]')];
+    const from = rows.findIndex(r => r.dataset.mac === dragMac);
+    if (from < 0) return;
+    const own = rows[from].getBoundingClientRect().height;
+    /* Step past a neighbour once the pointer is far enough into it that the
+       dragged row, which may be a different height, will sit under the
+       pointer afterwards; otherwise the two would swap back and forth. */
+    let to = from;
+    while (to + 1 < rows.length && dragY > rows[to + 1].getBoundingClientRect().bottom - own) to++;
+    if (to === from) {
+      while (to - 1 >= 0 && dragY < rows[to - 1].getBoundingClientRect().top + own) to--;
+    }
+    if (to !== from) moveTo(from, to);
+  }
+
+  function dragEnd() {
+    window.removeEventListener('pointermove', dragMove);
+    window.removeEventListener('pointerup', dragEnd);
+    window.removeEventListener('pointercancel', dragEnd);
+    cancelAnimationFrame(dragFrame);
+    dragMac = null;
+    if (orderKey(clients) !== dragStartOrder) saveOrder();
   }
 
   export function applyPresetToAll(color: RGBWColor) {
@@ -480,10 +589,22 @@
     <p class="empty">No clients have connected yet.</p>
   {:else}
     <ul>
-      {#each clients as client (client.name)}
+      {#each clients as client, i (client.name)}
         {@const color = client.mac ? colors[client.mac] : undefined}
-        <li class:online={client.connected && !client.sleep} class:offline={!client.connected && !client.sleep} class:sleeping={!!client.sleep}>
+        <li data-mac={client.mac} class:dragging={dragMac !== null && dragMac === client.mac} class:online={client.connected && !client.sleep} class:offline={!client.connected && !client.sleep} class:sleeping={!!client.sleep}>
+          <button
+            class="drag-handle"
+            onpointerdown={(e) => dragStart(e, client.mac)}
+            onkeydown={(e) => {
+              if (e.key === 'ArrowUp') { e.preventDefault(); moveClient(i, -1); }
+              else if (e.key === 'ArrowDown') { e.preventDefault(); moveClient(i, 1); }
+            }}
+            disabled={orderPending}
+            aria-label="Reorder {client.name}: drag, or use the up and down arrow keys"
+            title="Drag to set this column's place in the rainbow cycle"
+          >⠿</button>
           <div class="dot"></div>
+          <span class="slot" title="Position in the rainbow cycle">{i + 1}/{clients.length}</span>
           <div class="left-group">
             {#if editingName === client.name}
               <input
@@ -788,6 +909,46 @@
     margin-left: auto;
     flex-shrink: 0;
   }
+
+  .slot {
+    font-family: monospace;
+    font-size: 0.7rem;
+    color: #666;
+    flex-shrink: 0;
+  }
+
+  .drag-handle {
+    padding: 0.2rem 0.3rem;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: #666;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: grab;
+    flex-shrink: 0;
+    touch-action: none;      /* a finger on the handle drags, not scrolls */
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .drag-handle:hover:not(:disabled),
+  .drag-handle:focus-visible {
+    color: #ddd;
+    border-color: #333;
+    background: #1c1c1c;
+  }
+
+  .drag-handle:disabled { opacity: 0.3; cursor: default; }
+
+  li.dragging {
+    background: #1d2733;
+    box-shadow: 0 0 0 1px #4a7ab5 inset, 0 6px 18px rgba(0, 0, 0, 0.6);
+    position: relative;
+    z-index: 1;
+  }
+
+  li.dragging .drag-handle { cursor: grabbing; color: #fff; }
 
   li:last-child { border-bottom: none; }
   li:hover { background: #161616; }
@@ -1142,12 +1303,20 @@
     }
 
     .row-actions {
-      gap: 0.5rem;
+      gap: 0.25rem;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      flex-shrink: 1;
     }
 
     .row-actions button, .actions .sleep-btn, .sleep-quick button, .sleep-actions button {
       font-size: 0.85rem;
-      padding: 0 0.7rem;
+      padding: 0 0.45rem;
+    }
+
+    .drag-handle {
+      font-size: 1.3rem;
+      padding: 0;
     }
 
     .swatch {
@@ -1219,6 +1388,10 @@
       white-space: normal;
       line-height: 1.2;
       min-width: 0;
+    }
+
+    li {
+      padding-inline: 0.5rem;
     }
   }
 

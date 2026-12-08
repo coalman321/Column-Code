@@ -5,11 +5,11 @@ EUI-64, so a board whose MAC is AA:BB:CC:DD:EE:FF called itself
 AA:BB:CC:FF:FE:DD. Boards sharing the DD byte shared an ID. Firmware 1.2.6
 uses the real MAC.
 
-When a real MAC is seen for the first time it adopts the display name, hue
-offset and colour stored under its legacy ID. A legacy ID may have been shared,
-so its record is kept until nothing has published on it for a while. The name
+When a real MAC is seen for the first time it adopts the display name, cycle
+position and colour stored under its legacy ID. A legacy ID may have been
+shared, so its record is kept until nothing has published on it for a while. The name
 goes to the first board that adopts the record; a second board that shared the
-ID gets the hue offset and colour only.
+ID gets the cycle position and colour only.
 """
 import asyncio
 import logging
@@ -47,7 +47,7 @@ def adopt(mac: str, clients: dict[str, datetime]) -> dict | None:
     old = legacy_id(mac)
     if old is None or old not in clients:
         return None
-    from app import colors, db
+    from app import colors, cycle, db
 
     # The name moves rather than copies: the web app lists devices by name, so
     # two entries must never share one while the legacy record still exists.
@@ -59,6 +59,7 @@ def adopt(mac: str, clients: dict[str, datetime]) -> dict | None:
     color = colors._store.get(old)
     if color is not None:
         colors._store[mac] = dict(color)
+    cycle.load_from_db()   # the cycle position was copied too
     logger.info("%s adopted settings of legacy ID %s (name=%r)", mac, old, name)
     return color
 

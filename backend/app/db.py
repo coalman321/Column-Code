@@ -76,6 +76,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE clients ADD COLUMN firmware_version TEXT")
         if not _column_exists(conn, "clients", "sleep_state"):
             conn.execute("ALTER TABLE clients ADD COLUMN sleep_state TEXT")
+        if not _column_exists(conn, "clients", "cycle_position"):
+            conn.execute("ALTER TABLE clients ADD COLUMN cycle_position INTEGER")
         if not _column_exists(conn, "battery_status", "rate"):
             conn.execute("ALTER TABLE battery_status ADD COLUMN rate REAL")
 
@@ -135,28 +137,50 @@ def get_display_name(mac: str) -> str | None:
         conn.close()
 
 
-def set_hue_offset(mac: str, offset: float) -> None:
-    """Set the hue offset for a device in the color wheel cycle."""
+def load_cycle_positions() -> dict[str, int]:
+    """Each device's place in the colour-wheel cycle, where one has been set."""
     conn = _connect()
     try:
-        conn.execute(
-            "UPDATE clients SET hue_offset = ? WHERE mac = ?",
-            (offset, mac),
+        rows = conn.execute(
+            "SELECT mac, cycle_position FROM clients WHERE cycle_position IS NOT NULL"
+        ).fetchall()
+        return {row["mac"]: int(row["cycle_position"]) for row in rows}
+    finally:
+        conn.close()
+
+
+def save_cycle_order(macs: list[str]) -> None:
+    """Number the given devices 0..n-1 in the colour-wheel cycle."""
+    conn = _connect()
+    try:
+        conn.executemany(
+            "UPDATE clients SET cycle_position = ? WHERE mac = ?",
+            [(i, mac) for i, mac in enumerate(macs)],
         )
         conn.commit()
     finally:
         conn.close()
 
 
-def get_hue_offset(mac: str) -> float:
-    """Get the hue offset for a device (default 0)."""
+def get_state(key: str) -> str | None:
+    """Read a value from the global_state table."""
     conn = _connect()
     try:
-        row = conn.execute(
-            "SELECT hue_offset FROM clients WHERE mac = ?",
-            (mac,),
-        ).fetchone()
-        return float(row["hue_offset"]) if row and row["hue_offset"] is not None else 0.0
+        row = conn.execute("SELECT value FROM global_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+    finally:
+        conn.close()
+
+
+def set_state(key: str, value: str) -> None:
+    """Write a value to the global_state table."""
+    conn = _connect()
+    try:
+        conn.execute(
+            "INSERT INTO global_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -222,7 +246,7 @@ def delete_client(mac: str) -> None:
 
 
 def copy_device_settings(src: str, dst: str, display_name: str | None) -> None:
-    """Give dst the hue offset and colour stored for src, and display_name.
+    """Give dst the cycle position and colour stored for src, and display_name.
     Used when a device changes ID; dst must already have a clients row."""
     conn = _connect()
     try:
@@ -230,10 +254,11 @@ def copy_device_settings(src: str, dst: str, display_name: str | None) -> None:
             """
             UPDATE clients
             SET display_name = ?,
-                hue_offset = (SELECT hue_offset FROM clients WHERE mac = ?)
+                hue_offset = (SELECT hue_offset FROM clients WHERE mac = ?),
+                cycle_position = (SELECT cycle_position FROM clients WHERE mac = ?)
             WHERE mac = ?
             """,
-            (display_name, src, dst),
+            (display_name, src, src, dst),
         )
         conn.execute(
             """

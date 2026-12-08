@@ -84,10 +84,24 @@
     }, 150);
   }
 
-  // Rainbow cycle state
+  // Rainbow cycle: shown as the first tile. Its settings open in the same
+  // popover as a preset's colour editor, under this stand-in id.
+  const CYCLE_ID = -1;
   let cycleStatus = $state({ cycling: false, current_hue: 0, step_size: 1, brightness: 255 });
   let cycleStepSize = $state(1);
   let cycleBrightness = $state(255);
+
+  function openCycleSettings(e: MouseEvent) {
+    e.stopPropagation();
+    if (editingId === CYCLE_ID) {
+      editingId = null;
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).closest('.preset-tile')!.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320));
+    editStyle = `top:${rect.bottom + 8}px;left:${left}px`;
+    editingId = CYCLE_ID;
+  }
 
   async function fetchPresets() {
     loading = true;
@@ -108,8 +122,11 @@
       const res = await fetch('/cycle/status');
       if (res.ok) {
         cycleStatus = await res.json();
-        cycleStepSize = cycleStatus.step_size;
-        cycleBrightness = cycleStatus.brightness;
+        // Leave the sliders alone while their popover is open.
+        if (editingId !== CYCLE_ID) {
+          cycleStepSize = cycleStatus.step_size;
+          cycleBrightness = cycleStatus.brightness;
+        }
       }
     } catch {}
   }
@@ -129,6 +146,11 @@
     }
   }
 
+  function toggleCycle() {
+    return cycleStatus.cycling ? stopCycle() : startCycle();
+  }
+
+  // Stopping from the tile puts every device back on its stored colour.
   async function stopCycle() {
     try {
       const res = await fetch('/cycle/stop', { method: 'POST' });
@@ -231,12 +253,9 @@
     fetchPresets();
     fetchCycleStatus();
 
-    // Poll cycle status every 500ms when cycling
-    const interval = setInterval(() => {
-      if (cycleStatus.cycling) {
-        fetchCycleStatus();
-      }
-    }, 500);
+    // Keep the tile in step with the backend: a colour preset, or another
+    // phone, can start or stop the cycle.
+    const interval = setInterval(fetchCycleStatus, 2000);
 
     return () => clearInterval(interval);
   });
@@ -286,55 +305,42 @@
     </div>
   {/if}
 
-  <!-- Rainbow Cycle Mode -->
-  <div class="rainbow-cycle">
-    <div class="cycle-header">
-      <span class="cycle-title">🌈 Rainbow Cycle</span>
-      <button
-        class="cycle-btn"
-        onclick={cycleStatus.cycling ? stopCycle : startCycle}
-        disabled={loading}
+  <ul class="preset-list">
+    <li class="preset-item">
+      <div
+        class="preset-tile cycle-tile"
+        class:active={cycleStatus.cycling}
+        role="button"
+        aria-pressed={cycleStatus.cycling}
+        onclick={toggleCycle}
+        aria-label="Rainbow cycle"
+        title={cycleStatus.cycling ? 'Stop rainbow cycle' : 'Start rainbow cycle'}
+        tabindex="0"
+        onkeydown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleCycle();
+          }
+        }}
       >
-        {cycleStatus.cycling ? 'Stop' : 'Start'}
-      </button>
-    </div>
-    {#if cycleStatus.cycling}
-      <div class="cycle-info">
-        <div class="hue-display">Hue: {Math.round(cycleStatus.current_hue)}°</div>
-        <div class="step-control">
-          <label>Step Size (°/sec):</label>
-          <input
-            type="range"
-            min="0.1"
-            max="10"
-            step="0.1"
-            bind:value={cycleStepSize}
-            onchange={updateStepSize}
-            class="step-slider"
-          />
-          <span class="step-value">{cycleStepSize.toFixed(1)}</span>
-        </div>
-        <div class="brightness-control">
-          <label>Brightness:</label>
-          <input
-            type="range"
-            min="0"
-            max="255"
-            step="1"
-            bind:value={cycleBrightness}
-            onchange={updateBrightness}
-            class="brightness-slider"
-          />
-          <span class="brightness-value">{Math.round(cycleBrightness)}</span>
+        <div class="tile-content">
+          <div class="tile-name-wrapper">
+            <div class="tile-name">Rainbow cycle</div>
+            {#if cycleStatus.cycling}
+              <span class="cycle-state">Running</span>
+            {/if}
+          </div>
+          <button
+            class="tile-edit"
+            onclick={openCycleSettings}
+            aria-label="Rainbow cycle settings"
+            title="Speed and brightness"
+          >
+            ✎
+          </button>
         </div>
       </div>
-    {/if}
-  </div>
-
-  {#if presets.length === 0 && !loading}
-    <p class="empty">No presets saved yet</p>
-  {:else if presets.length > 0}
-    <ul class="preset-list">
+    </li>
       {#each presets as preset}
         <li class="preset-item">
           <div
@@ -383,8 +389,7 @@
           </div>
         </li>
       {/each}
-    </ul>
-  {/if}
+  </ul>
 
   {#if editingId !== null}
     {@const id = editingId}
@@ -395,9 +400,39 @@
       onclick={(e) => e.stopPropagation()}
       role="dialog"
       tabindex="-1"
-      aria-label="Edit preset color"
+      aria-label={id === CYCLE_ID ? 'Rainbow cycle settings' : 'Edit preset color'}
     >
-      <ColorPicker bind:value={editColor} onchange={(c) => saveEdit(id, c)} />
+      {#if id === CYCLE_ID}
+        <div class="cycle-settings">
+          <label>
+            <span>Speed</span>
+            <input
+              type="range"
+              min="0.1"
+              max="36"
+              step="0.1"
+              bind:value={cycleStepSize}
+              onchange={updateStepSize}
+            />
+            <span class="slider-value">{cycleStepSize.toFixed(1)}°/s</span>
+          </label>
+          <p class="cycle-hint">One full turn of the wheel every {Math.round(360 / cycleStepSize)} s</p>
+          <label>
+            <span>Brightness</span>
+            <input
+              type="range"
+              min="0"
+              max="255"
+              step="1"
+              bind:value={cycleBrightness}
+              onchange={updateBrightness}
+            />
+            <span class="slider-value">{Math.round(cycleBrightness)}</span>
+          </label>
+        </div>
+      {:else}
+        <ColorPicker bind:value={editColor} onchange={(c) => saveEdit(id, c)} />
+      {/if}
     </div>
   {/if}
 </div>
@@ -509,7 +544,7 @@
     border: 2px solid #2a2a2a;
     background: var(--bg, #1a1a1a);
     cursor: pointer;
-    padding: 0.5rem;
+    padding: 0.25rem;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -546,11 +581,18 @@
     flex: 1;
   }
 
+  /* Tiles are any colour from black to white, so the name sits on its own
+     dark plate rather than relying on contrast with the tile. */
   .tile-name {
-    font-size: 0.7rem;
-    color: #ccc;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.62);
+    padding: 0.15rem 0.3rem;
+    border-radius: 4px;
     text-align: center;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    hyphens: auto;
     line-height: 1.2;
     max-width: 100%;
   }
@@ -620,13 +662,6 @@
     opacity: 0.5;
   }
 
-  .empty {
-    font-size: 0.8rem;
-    color: #555;
-    margin: 0;
-    padding: 0.5rem;
-  }
-
   .error {
     font-size: 0.8rem;
     color: #f55;
@@ -639,102 +674,58 @@
     display: inline-block;
   }
 
-  .rainbow-cycle {
-    background: linear-gradient(135deg, #1a2a1a 0%, #1a1a2a 100%);
-    border: 1px solid #2a5a3a;
-    border-radius: 6px;
-    padding: 0.75rem;
-    margin-bottom: 1rem;
+  .cycle-tile {
+    background: conic-gradient(from 0deg, #f33, #fa0, #ee3, #3c3, #3cc, #36f, #a3f, #f3a, #f33);
   }
 
-  .cycle-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  .cycle-title {
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: #7cff7c;
-  }
-
-  .cycle-btn {
-    padding: 0.3rem 0.7rem;
-    border: 1px solid #2a8a4a;
+  .cycle-state {
+    color: #fff;
+    background: rgba(0, 0, 0, 0.62);
+    padding: 0.1rem 0.35rem;
     border-radius: 4px;
-    background: #1a3a2a;
-    color: #6cff6c;
-    cursor: pointer;
-    font-size: 0.8rem;
-    flex-shrink: 0;
+    font-weight: 600;
+    font-size: 0.6rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
   }
 
-  .cycle-btn:hover:not(:disabled) {
-    background: #2a4a3a;
-    border-color: #4aaa6a;
-    color: #9cffaa;
+  .cycle-tile.active {
+    border-color: #fff;
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
   }
 
-  .cycle-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
-  .cycle-info {
-    margin-top: 0.5rem;
-    padding-top: 0.5rem;
-    border-top: 1px solid #2a5a3a;
+  .cycle-settings {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.6rem;
+    width: 260px;
+    max-width: 100%;
+    font-size: 0.8rem;
+    color: #ccc;
   }
 
-  .hue-display {
-    font-size: 0.85rem;
-    color: #9cff9c;
-    text-align: center;
-  }
-
-  .step-control {
-    display: flex;
+  .cycle-settings label {
+    display: grid;
+    grid-template-columns: 4.5rem 1fr 3.5rem;
     align-items: center;
     gap: 0.5rem;
-    font-size: 0.8rem;
-    color: #7cff7c;
   }
 
-  .step-slider {
-    flex: 1;
-    height: 4px;
+  .cycle-settings input[type='range'] {
+    width: 100%;
+    min-width: 0;
     cursor: pointer;
   }
 
-  .step-value {
+  .slider-value {
     font-family: monospace;
-    min-width: 2.5rem;
     text-align: right;
   }
 
-  .brightness-control {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.8rem;
-    color: #ffcc7c;
-  }
-
-  .brightness-slider {
-    flex: 1;
-    height: 4px;
-    cursor: pointer;
-  }
-
-  .brightness-value {
-    font-family: monospace;
-    min-width: 2.5rem;
-    text-align: right;
+  .cycle-hint {
+    margin: -0.3rem 0 0;
+    font-size: 0.7rem;
+    color: #777;
   }
 
   /* Touch screens have no hover, so a tile's edit and delete buttons are
@@ -759,16 +750,11 @@
       font-size: 1.1rem;
     }
 
-    .cycle-btn, .save-btn, .form input {
+    .save-btn, .form input {
       min-height: 2.5rem;
     }
 
-    .cycle-btn {
-      padding: 0 1rem;
-      font-size: 0.85rem;
-    }
-
-    .step-slider, .brightness-slider {
+    .cycle-settings input[type='range'] {
       height: 1.75rem;
     }
 

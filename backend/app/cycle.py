@@ -1,18 +1,34 @@
+"""Colour-wheel cycle: every device shows a hue that advances over time.
+
+Devices are spread evenly round the wheel. With N devices listed, the one at
+position i shows the base hue plus i * 360 / N, so columns laid out in cycle
+order show the whole wheel wiping across them. Every listed device counts,
+online or not, so the others keep their hue when one drops out.
+"""
 import asyncio
 import colorsys
+import json
+import logging
 from datetime import datetime, timezone
-from fastapi import APIRouter
+
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+logger = logging.getLogger("cycle")
 
 router = APIRouter(prefix="/cycle")
 
-# State management
+TICK_S = 0.1
+_STATE_KEY = "cycle"
+
 _cycling = False
 _current_hue = 0.0  # 0-360 degrees
 _step_size = 1.0  # degrees per second
 _brightness = 255  # 0-255
-_last_update = None
-_cycle_task = None
+_last_update: datetime | None = None
+_cycle_task: asyncio.Task | None = None
+
+_positions: dict[str, int] = {}   # mac -> place in the cycle, where one is set
 
 
 class CycleConfig(BaseModel):
@@ -26,13 +42,33 @@ class CycleStatus(BaseModel):
     brightness: int  # 0-255
 
 
+class BrightnessConfig(BaseModel):
+    brightness: int = 255  # 0-255
+
+
+class CycleOrder(BaseModel):
+    order: list[str]
+
+
+# ── Ordering and hue ─────────────────────────────────────────────────────
+
+def ordered_macs(clients) -> list[str]:
+    """Devices in cycle order. Those never given a place come last, by MAC."""
+    return sorted(
+        clients,
+        key=lambda mac: (mac not in _positions, _positions.get(mac, 0), mac),
+    )
+
+
+def device_hue(base: float, index: int, count: int) -> float:
+    """Hue of the device at `index` of `count`, evenly spaced round the wheel."""
+    return (base + index * 360.0 / count) % 360.0
+
+
 def _hue_to_rgb(hue: float, brightness: int = 255, saturation: float = 1.0, lightness: float = 0.5) -> dict:
     """Convert HSL to RGB (0-255 range) with brightness scaling."""
-    # Normalize hue to 0-1 range
     h = (hue % 360) / 360.0
-    # colorsys uses 0-1 for all values
     r, g, b = colorsys.hls_to_rgb(h, lightness, saturation)
-    # Convert to 0-255 range and apply brightness scaling
     brightness_factor = brightness / 255.0
     return {
         "r": int(round(r * 255 * brightness_factor)),
@@ -43,13 +79,61 @@ def _hue_to_rgb(hue: float, brightness: int = 255, saturation: float = 1.0, ligh
     }
 
 
+# ── Persistence ──────────────────────────────────────────────────────────
+
+def _status() -> CycleStatus:
+    return CycleStatus(cycling=_cycling, current_hue=_current_hue,
+                       step_size=_step_size, brightness=_brightness)
+
+
+def _save_state() -> None:
+    from app.db import set_state
+    set_state(_STATE_KEY, json.dumps(
+        {"cycling": _cycling, "step_size": _step_size, "brightness": _brightness}))
+
+
+def load_from_db() -> None:
+    """Restore cycle order and settings. Call resume() once the loop runs."""
+    global _cycling, _step_size, _brightness
+    from app.db import get_state, load_cycle_positions
+    _positions.clear()
+    _positions.update(load_cycle_positions())
+    raw = get_state(_STATE_KEY)
+    if not raw:
+        return
+    try:
+        state = json.loads(raw)
+        _step_size = float(state.get("step_size", _step_size))
+        _brightness = max(0, min(255, int(state.get("brightness", _brightness))))
+        _cycling = bool(state.get("cycling", False))
+    except (ValueError, TypeError, AttributeError):
+        logger.warning("ignoring unreadable saved cycle state")
+
+
+def resume() -> None:
+    """Restart the cycle after a backend restart if it was running."""
+    global _cycle_task, _last_update
+    if _cycling and _cycle_task is None:
+        _last_update = datetime.now(timezone.utc)
+        _cycle_task = asyncio.create_task(_cycle_loop())
+
+
+async def shutdown() -> None:
+    """Stop the background task without changing the saved state."""
+    global _cycle_task
+    task, _cycle_task = _cycle_task, None
+    if task:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+# ── Loop ─────────────────────────────────────────────────────────────────
+
 async def _cycle_loop():
-    """Background task that cycles the hue."""
+    """Background task that advances the hue and publishes each device's colour."""
     global _current_hue, _last_update
     from app.mqtt import publish
     from app.clients import _clients
-    from app.db import get_hue_offset
-    import json
 
     while _cycling:
         try:
@@ -57,115 +141,96 @@ async def _cycle_loop():
             if _last_update:
                 elapsed = (now - _last_update).total_seconds()
                 _current_hue = (_current_hue + _step_size * elapsed) % 360.0
-
             _last_update = now
 
-            # Publish to all connected devices with per-device offset
-            for mac in list(_clients):
-                offset = get_hue_offset(mac)
-                device_hue = (_current_hue + offset) % 360.0
-                color = _hue_to_rgb(device_hue, _brightness)
-                # Publish as JSON string
-                await publish(f"devices/{mac}/color", json.dumps(color))
+            macs = ordered_macs(_clients)
+            for i, mac in enumerate(macs):
+                color = _hue_to_rgb(device_hue(_current_hue, i, len(macs)), _brightness)
+                await publish(f"devices/{mac}/color", color)
+        except Exception:
+            logger.exception("cycle loop error")
+        await asyncio.sleep(TICK_S)
 
-            # Update interval: check every 100ms for smooth updates
-            await asyncio.sleep(0.1)
-        except Exception as e:
-            import traceback
-            print(f"Error in cycle loop: {e}")
-            traceback.print_exc()
-            await asyncio.sleep(0.1)
 
+async def _restore_colors() -> None:
+    """Put every device back on the colour stored for it."""
+    from app.clients import _clients
+    from app.colors import _store
+    from app.mqtt import publish
+    for mac in list(_clients):
+        color = _store.get(mac)
+        if color is not None:
+            await publish(f"devices/{mac}/color", color, retain=True)
+
+
+# ── Endpoints ────────────────────────────────────────────────────────────
 
 @router.post("/start")
-async def start_cycle(config: CycleConfig):
-    """Start the color wheel cycle."""
+async def start_cycle(config: CycleConfig | None = None) -> CycleStatus:
+    """Start the colour-wheel cycle."""
     global _cycling, _step_size, _last_update, _cycle_task
-
-    if _cycling:
-        return CycleStatus(cycling=True, current_hue=_current_hue, step_size=_step_size, brightness=_brightness)
-
-    _step_size = config.step_size
-    _cycling = True
-    _last_update = datetime.now(timezone.utc)
-
-    # Create background task
-    _cycle_task = asyncio.create_task(_cycle_loop())
-
-    return CycleStatus(cycling=True, current_hue=_current_hue, step_size=_step_size, brightness=_brightness)
+    if config is not None and not _cycling:
+        _step_size = config.step_size
+    if not _cycling:
+        _cycling = True
+        _last_update = datetime.now(timezone.utc)
+        _cycle_task = asyncio.create_task(_cycle_loop())
+        _save_state()
+    return _status()
 
 
 @router.post("/stop")
-async def stop_cycle():
-    """Stop the color wheel cycle."""
-    global _cycling, _cycle_task
-
-    if not _cycling:
-        return CycleStatus(cycling=False, current_hue=_current_hue, step_size=_step_size, brightness=_brightness)
-
-    _cycling = False
-
-    if _cycle_task:
-        _cycle_task.cancel()
-        try:
-            await _cycle_task
-        except asyncio.CancelledError:
-            pass
-        _cycle_task = None
-
-    return CycleStatus(cycling=False, current_hue=_current_hue, step_size=_step_size, brightness=_brightness)
+async def stop_cycle(restore: bool = True) -> CycleStatus:
+    """Stop the cycle. With restore, devices go back to their stored colour;
+    without, they are left for the caller to set."""
+    global _cycling
+    if _cycling:
+        _cycling = False
+        await shutdown()
+        _save_state()
+        if restore:
+            await _restore_colors()
+    return _status()
 
 
 @router.get("/status")
 def get_cycle_status() -> CycleStatus:
-    """Get current cycling status."""
-    return CycleStatus(
-        cycling=_cycling,
-        current_hue=_current_hue,
-        step_size=_step_size,
-        brightness=_brightness,
-    )
+    return _status()
 
 
 @router.put("/step-size")
 def set_step_size(config: CycleConfig):
-    """Update the step size."""
     global _step_size
     _step_size = config.step_size
+    _save_state()
     return {"step_size": _step_size}
-
-
-class BrightnessConfig(BaseModel):
-    brightness: int = 255  # 0-255
 
 
 @router.put("/brightness")
 def set_brightness(config: BrightnessConfig):
-    """Update the cycle brightness."""
     global _brightness
-    # Clamp brightness to 0-255
     _brightness = max(0, min(255, config.brightness))
+    _save_state()
     return {"brightness": _brightness}
 
 
-class DeviceOffset(BaseModel):
-    offset: float  # degrees (0-360)
+@router.get("/order")
+def get_order():
+    """Devices in the order they sit round the colour wheel."""
+    from app.clients import _clients
+    return {"order": ordered_macs(_clients)}
 
 
-@router.get("/{mac}/offset")
-def get_device_offset(mac: str):
-    """Get the hue offset for a device."""
-    from app.db import get_hue_offset
-    offset = get_hue_offset(mac.upper())
-    return {"mac": mac.upper(), "offset": offset}
-
-
-@router.put("/{mac}/offset")
-def set_device_offset(mac: str, offset_config: DeviceOffset):
-    """Set the hue offset for a device."""
-    from app.db import set_hue_offset
-    mac = mac.upper()
-    # Normalize offset to 0-360 range
-    normalized_offset = offset_config.offset % 360.0
-    set_hue_offset(mac, normalized_offset)
-    return {"mac": mac, "offset": normalized_offset}
+@router.put("/order")
+def set_order(body: CycleOrder):
+    """Set the cycle order. Must list every known device exactly once."""
+    from app.clients import _clients
+    from app.db import save_cycle_order
+    order = [mac.upper() for mac in body.order]
+    if len(set(order)) != len(order) or set(order) != set(_clients):
+        raise HTTPException(status_code=400,
+                            detail="order must list every device exactly once")
+    save_cycle_order(order)
+    _positions.clear()
+    _positions.update({mac: i for i, mac in enumerate(order)})
+    return {"order": order}

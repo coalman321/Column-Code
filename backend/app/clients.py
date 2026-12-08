@@ -196,10 +196,13 @@ def list_clients():
     from app import sleep
     now = datetime.now(timezone.utc)
     devices = []
-    for mac, ts in sorted(_clients.items()):
+    from app import cycle
+    for mac in cycle.ordered_macs(_clients):
+        ts = _clients[mac]
         display_name = get_display_name(mac)
         devices.append({
             "name": display_name or mac,  # use display_name if set, otherwise MAC
+            "mac": mac,
             "connected": (now - ts) < OFFLINE_AFTER,
             "sleep": sleep.describe(mac),
         })
