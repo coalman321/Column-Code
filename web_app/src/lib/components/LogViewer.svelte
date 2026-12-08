@@ -33,8 +33,28 @@
     return rows.reverse();
   });
 
-  /* Populate the MAC dropdown from logs already in memory. */
-  let knownMacs = $derived([...new Set(logs.map(l => l.mac))].sort());
+  /* Devices are shown and chosen by name. Names come from the device list;
+     a device that has been removed falls back to its MAC. The filter itself
+     still goes to the server as a MAC. */
+  let deviceNames = $state<Record<string, string>>({});
+  const nameOf = (mac: string) => deviceNames[mac] ?? mac;
+
+  async function fetchDeviceNames() {
+    try {
+      const res = await fetch('/clients/');
+      if (!res.ok) return;
+      const list: { name: string; mac: string }[] = await res.json();
+      const next = Object.fromEntries(list.map(c => [c.mac, c.name]));
+      if (JSON.stringify(next) !== JSON.stringify(deviceNames)) deviceNames = next;
+    } catch { /* keep the names already known */ }
+  }
+
+  /* Every known device, plus any that only appear in the logs. */
+  let knownDevices = $derived(
+    [...new Set([...Object.keys(deviceNames), ...logs.map(l => l.mac), ...(macFilter ? [macFilter] : [])])]
+      .map(mac => ({ mac, name: nameOf(mac) }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  );
 
   let fetchSeq = 0;
   let lastSig = '';
@@ -73,7 +93,8 @@
   });
 
   onMount(() => {
-    const id = setInterval(() => { if (autoRefresh) fetchLogs(); }, 5000);
+    fetchDeviceNames();
+    const id = setInterval(() => { if (autoRefresh) { fetchLogs(); fetchDeviceNames(); } }, 5000);
     return () => clearInterval(id);
   });
 
@@ -87,13 +108,13 @@
     <h2>Device Logs</h2>
 
     <div class="filters">
-      <!-- MAC filter -->
+      <!-- Device filter -->
       <label>
-        <span>MAC</span>
+        <span>Device</span>
         <select bind:value={macFilter}>
           <option value="">All devices</option>
-          {#each knownMacs as mac}
-            <option value={mac}>{mac}</option>
+          {#each knownDevices as dev (dev.mac)}
+            <option value={dev.mac}>{dev.name}</option>
           {/each}
         </select>
       </label>
@@ -130,7 +151,7 @@
       <thead>
         <tr>
           <th>Time</th>
-          <th>MAC</th>
+          <th>Device</th>
           <th>Level</th>
           <th>Tag</th>
           <th>Message</th>
@@ -147,7 +168,7 @@
         {#each filtered as { entry, key } (key)}
           <tr>
             <td class="mono nowrap">{fmt(entry.received_at)}</td>
-            <td class="mono nowrap">{entry.mac}</td>
+            <td class="mono nowrap" title={entry.mac}>{nameOf(entry.mac)}</td>
             <td><span class="badge {entry.level.toLowerCase()}">{entry.level}</span></td>
             <td class="mono">{entry.tag}</td>
             <td class="message">{entry.message}</td>

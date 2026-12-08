@@ -102,4 +102,16 @@
       padding: 0.875rem;
     }
   }
+
+  /* Phone portrait: width is scarce, so the cards sit closer to the edges. */
+  @media (max-width: 640px) {
+    main {
+      padding-left: max(0.4rem, env(safe-area-inset-left));
+      padding-right: max(0.4rem, env(safe-area-inset-right));
+    }
+
+    section {
+      padding: 0.75rem 0.5rem;
+    }
+  }
 </style>

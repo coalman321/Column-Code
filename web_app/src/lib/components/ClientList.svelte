@@ -47,7 +47,8 @@
   let allSwatchEl     = $state<HTMLElement | null>(null);
   let allPopoverStyle = $state('');
   let presetOpen      = $state<string | null>(null);
-  let editingName     = $state<string | null>(null);
+  let detailMac       = $state<string | null>(null);   /* node whose details dialog is open */
+  let renameError     = $state<string | null>(null);
   let editingValue    = $state('');
   let renamePending   = $state<Record<string, boolean>>({});
 
@@ -292,6 +293,7 @@
       const res = await fetch(`/clients/${client.mac}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       clients = clients.filter(c => c.name !== name);
+      if (detailMac === client.mac) detailMac = null;
       if (client.mac) {
         const { [client.mac]: _, ...rest } = colors;
         colors = rest;
@@ -332,41 +334,51 @@
     }
   }
 
-  function startEditName(name: string, currentName?: string) {
-    editingName = name;
-    editingValue = currentName || '';
+  /* ── node details dialog ────────────────────────────────────────────── */
+  /* Tracked by MAC: the row's name changes when the node is renamed. */
+  let detail = $derived(detailMac ? clients.find(c => c.mac === detailMac) ?? null : null);
+
+  function openDetail(client: Client, e: MouseEvent) {
+    e.stopPropagation();
+    if (!client.mac) return;
+    openMac = null; openAll = false; sleepTarget = null;
+    editingValue = client.display_name || '';
+    renameError = null;
+    detailMac = client.mac;
   }
 
-  async function saveName(name: string) {
-    if (editingName !== name) return;
-    const client = clients.find(c => c.name === name);
-    if (!client?.mac) return;
-    renamePending = { ...renamePending, [name]: true };
+  function closeDetail() {
+    detailMac = null;
+  }
+
+  async function saveName(client: Client) {
+    if (!client.mac) return;
+    const key = client.name;
+    const value = editingValue.trim();
+    if (value === (client.display_name || '')) return;
+    if (value && clients.some(c => c.mac !== client.mac && c.name.toLowerCase() === value.toLowerCase())) {
+      renameError = 'Another node already has that name';
+      return;
+    }
+    renameError = null;
+    renamePending = { ...renamePending, [key]: true };
     try {
       const res = await fetch(`/clients/name/${client.mac}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: editingValue || null }),
+        body: JSON.stringify({ name: value || null }),
       });
-      if (res.ok) {
-        client.display_name = editingValue || null;
-        // Update the name to reflect the new display name
-        if (editingValue) {
-          client.name = editingValue;
-        }
-        clients = [...clients];
-        editingName = null;
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      ++fetchSeq;            /* a refresh in flight still has the old name */
+      client.display_name = value || null;
+      client.name = value || client.mac;
+      editingValue = value;
+      clients = [...clients];
     } catch (e) {
-      console.error('Rename failed:', e);
+      renameError = e instanceof Error ? `Rename failed: ${e.message}` : 'Rename failed';
     } finally {
-      renamePending = { ...renamePending, [name]: false };
+      renamePending = { ...renamePending, [key]: false };
     }
-  }
-
-  function cancelEditName() {
-    editingName = null;
-    editingValue = '';
   }
 
   function putAllColor(color: RGBWColor) {
@@ -542,7 +554,10 @@
 
 </script>
 
-<svelte:window onclick={() => { openMac = null; openAll = false; sleepTarget = null; }} />
+<svelte:window
+  onclick={() => { openMac = null; openAll = false; sleepTarget = null; }}
+  onkeydown={(e) => { if (e.key === 'Escape') closeDetail(); }}
+/>
 
 <div class="client-list" bind:this={listEl}>
   <div class="toolbar">
@@ -604,85 +619,32 @@
             title="Drag to set this column's place in the rainbow cycle"
           >⠿</button>
           <div class="dot"></div>
-          <span class="slot" title="Position in the rainbow cycle">{i + 1}/{clients.length}</span>
           <div class="left-group">
-            {#if editingName === client.name}
-              <input
-                type="text"
-                class="name-input"
-                bind:value={editingValue}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') saveName(client.name);
-                  if (e.key === 'Escape') cancelEditName();
-                }}
-              />
-              <button
-                class="name-save-btn"
-                onclick={() => saveName(client.name)}
-                disabled={renamePending[client.name]}
-              >
-                {renamePending[client.name] ? '…' : '✓'}
-              </button>
-              <button class="name-cancel-btn" onclick={cancelEditName}>✕</button>
-            {:else}
-              <button
-                class="name-btn"
-                title="Click to rename"
-                onclick={() => startEditName(client.name, client.display_name || '')}
-              >
-                <div class="name-display">
-                  {client.display_name || client.name}
-                </div>
-                {#if client.display_name}
-                  <div class="name-mac">{client.mac || client.name}</div>
-                {/if}
-              </button>
-            {/if}
+            <span class="slot" title="Position in the rainbow cycle">{i + 1}/{clients.length}</span>
+            <button
+              class="name-btn"
+              title="Details and settings"
+              aria-haspopup="dialog"
+              onclick={(e) => openDetail(client, e)}
+            >
+              <div class="name-display">
+                {client.display_name || client.name}
+              </div>
+            </button>
             <span class="battery" class:charging={client.charge_state === 'charging'} title={batteryTitle(client)}>
               {#if client.charge_state === 'charging'}<span class="charge-icon" aria-label="Charging">⚡</span>{/if}
               {client.battery_percent != null ? `${client.battery_percent}%` : '—'}
             </span>
-            {#if client.firmware_version}
-            <span
-                class="firmware-version"
-                class:needs-update={currentFirmwareVersion && client.firmware_version !== currentFirmwareVersion}
-                title={currentFirmwareVersion && client.firmware_version !== currentFirmwareVersion ? `Update available: ${currentFirmwareVersion}` : `v${client.firmware_version}`}
-              >
-                v{client.firmware_version}
-                {#if currentFirmwareVersion && client.firmware_version !== currentFirmwareVersion}
-                <span class="update-badge">⚠</span>
-                {/if}
-              </span>
-              {:else}
-              <span
-                class="firmware-version firmware-unknown"
-                title="Firmware version not reported"
-              >
-                v?
-              </span>
+            <span class="marker">
+              {#if client.sleep}
+                <span class="asleep-icon" title={sleepLabel(client.sleep)} aria-label="Asleep">💤</span>
+              {:else if currentFirmwareVersion && client.firmware_version && client.firmware_version !== currentFirmwareVersion}
+                <span class="update-badge" title="Firmware update available: open the node for details" aria-label="Firmware update available">⚠</span>
               {/if}
-            {#if client.sleep}
-              <span class="sleep-badge" class:waking={client.sleep.state === 'waking'} title={sleepTitle(client.sleep)}>
-                {sleepLabel(client.sleep)}
-              </span>
-            {/if}
+            </span>
             <span class="time">{client.last_seen ? timeAgo(client.last_seen) : 'unknown'}</span>
             </div>
           <div class="row-actions">
-          <button
-            class="delete-btn"
-            onclick={() => deleteClient(client.name, client.connected)}
-            disabled={deletePending[client.name]}
-            aria-label="Remove {client.name}"
-            title="Remove client"
-          >{deletePending[client.name] ? '…' : '✕'}</button>
-          <button
-            class="ota-btn"
-            onclick={() => triggerOTA(client.name)}
-            disabled={otaPending[client.name]}
-            aria-label="OTA {client.name}"
-            title="Trigger OTA re-flash"
-          >{otaPending[client.name] ? '…' : 'OTA'}</button>
           <button
             class="blink-btn"
             onclick={() => triggerBlink(client.name)}
@@ -696,7 +658,7 @@
             disabled={sleepPending[client.name] || !(client.connected || client.sleep?.until)}
             aria-label="Sleep {client.name}"
             title={client.sleep?.until ? 'Change or cancel sleep' : 'Put to sleep'}
-          >{sleepPending[client.name] ? '…' : 'Sleep'}</button>
+          >{#if sleepPending[client.name]}…{:else}<span class="label-wide">Sleep</span><span class="label-narrow" aria-hidden="true">🌙</span>{/if}</button>
           <button
             class="swatch"
             class:active={openMac === client.mac}
@@ -708,6 +670,95 @@
         </li>
       {/each}
     </ul>
+  {/if}
+  {#if detail}
+    {@const d = detail}
+    {@const outdated = !!(currentFirmwareVersion && d.firmware_version && d.firmware_version !== currentFirmwareVersion)}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="detail-backdrop" onclick={closeDetail}>
+      <div
+        class="detail"
+        onclick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Details for {d.name}"
+        tabindex="-1"
+      >
+        <div class="detail-head">
+          <div class="dot" class:on={d.connected && !d.sleep} class:asleep={!!d.sleep}></div>
+          <h4>{d.display_name || d.name}</h4>
+          <button class="detail-close" onclick={closeDetail} aria-label="Close">✕</button>
+        </div>
+
+        <label class="detail-field">
+          <span>Name</span>
+          <div class="detail-name">
+            <input
+              type="text"
+              class="name-input"
+              placeholder={d.mac}
+              maxlength="40"
+              bind:value={editingValue}
+              onkeydown={(e) => { if (e.key === 'Enter') saveName(d); }}
+            />
+            <button
+              class="name-save-btn"
+              onclick={() => saveName(d)}
+              disabled={renamePending[d.name] || editingValue.trim() === (d.display_name || '')}
+            >{renamePending[d.name] ? '…' : 'Save'}</button>
+          </div>
+        </label>
+        {#if renameError}
+          <p class="error">{renameError}</p>
+        {/if}
+
+        <dl class="detail-info">
+          <dt>MAC</dt>
+          <dd class="mono">{d.mac}</dd>
+          <dt>Status</dt>
+          <dd>
+            {d.sleep ? 'Asleep' : d.connected ? 'Online' : 'Offline'}
+            · last seen {d.last_seen ? timeAgo(d.last_seen) : 'unknown'}
+          </dd>
+          <dt>Firmware</dt>
+          <dd>
+            {d.firmware_version ? `v${d.firmware_version}` : 'Not reported'}
+            {#if outdated}
+              <span class="firmware-version needs-update">⚠ v{currentFirmwareVersion} available</span>
+            {/if}
+          </dd>
+          <dt>Battery</dt>
+          <dd>
+            {d.battery_percent != null ? `${d.battery_percent}%` : '—'}
+            {#if batteryTitle(d)}· {batteryTitle(d)}{/if}
+          </dd>
+          <dt>Sleep</dt>
+          <dd>
+            {#if d.sleep}
+              <span class="sleep-badge" class:waking={d.sleep.state === 'waking'}>{sleepLabel(d.sleep)}</span>
+              <div class="detail-note">{sleepTitle(d.sleep)}</div>
+            {:else}
+              Awake
+            {/if}
+          </dd>
+        </dl>
+
+        <div class="detail-actions">
+          <button
+            class="ota-btn"
+            onclick={() => triggerOTA(d.name)}
+            disabled={otaPending[d.name]}
+            title="Trigger OTA re-flash"
+          >{otaPending[d.name] ? '…' : 'Update firmware (OTA)'}</button>
+          <button
+            class="delete-btn"
+            onclick={() => deleteClient(d.name, d.connected)}
+            disabled={deletePending[d.name]}
+            title="Remove this node from the list"
+          >{deletePending[d.name] ? '…' : 'Remove node'}</button>
+        </div>
+      </div>
+    </div>
   {/if}
   {#if openAll || sleepTarget || openMac}
     <div class="backdrop" aria-hidden="true"></div>
@@ -910,6 +961,8 @@
     flex-shrink: 0;
   }
 
+  .label-narrow { display: none; }
+
   .slot {
     font-family: monospace;
     font-size: 0.7rem;
@@ -1026,14 +1079,19 @@
 
   .sleep-btn.primary { background: #2a2a44; border-color: #6666aa; color: #ccccff; }
 
+  /* A grid with fixed-width columns, so the slot, battery, marker and
+     last-seen line up down the list whatever the length of each name. */
   .left-group {
-    display: flex;
+    display: grid;
+    grid-template-columns: 2.6rem minmax(0, 18rem) 4.4rem 1.4rem 4.5rem;
     align-items: center;
-    flex-wrap: wrap;
     gap: 0.35rem 0.75rem;
     flex: 1 1 12rem;
     min-width: 0;
   }
+
+  .left-group .battery { text-align: center; }
+  .marker { text-align: center; }
 
   .name-btn {
     display: flex;
@@ -1052,13 +1110,9 @@
   .name-display {
     font-family: monospace;
     font-size: 0.9rem;
-    overflow-wrap: anywhere;
-  }
-
-  .name-mac {
-    font-family: monospace;
-    font-size: 0.65rem;
-    color: #444;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .name-btn:hover .name-display {
@@ -1066,7 +1120,6 @@
   }
 
   li.offline .name-btn { color: #666; }
-  li.offline .name-mac { color: #333; }
 
   .name-input {
     font-family: monospace;
@@ -1078,11 +1131,10 @@
     color: inherit;
     flex: 1 1 8rem;
     min-width: 0;
-    max-width: 16rem;
   }
 
-  .name-save-btn, .name-cancel-btn {
-    padding: 0.2rem 0.4rem;
+  .name-save-btn {
+    padding: 0.2rem 0.7rem;
     font-size: 0.75rem;
     border: 1px solid #4caf82;
     border-radius: 3px;
@@ -1096,11 +1148,7 @@
     background: #2a3418;
   }
 
-  .name-cancel-btn:hover {
-    background: #2a1818;
-    border-color: #8844aa;
-    color: #cc88ff;
-  }
+  .name-save-btn:disabled { opacity: 0.4; cursor: default; }
 
   .time {
     font-size: 0.8rem;
@@ -1146,10 +1194,6 @@
     background: rgba(255, 170, 74, 0.1);
   }
 
-  .firmware-version.firmware-unknown {
-    color: #ff6b6b;
-    background: rgba(255, 107, 107, 0.1);
-  }
 
   .update-badge {
     font-size: 0.65rem;
@@ -1260,6 +1304,117 @@
   }
 
   /* ── popover ── */
+  /* ── node details dialog ── */
+  .detail-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.5rem;
+  }
+
+  .detail {
+    width: 26rem;
+    max-width: 100%;
+    max-height: calc(100dvh - 1rem);
+    overflow: auto;
+    background: #1a1a1a;
+    border: 1px solid #333;
+    border-radius: 10px;
+    padding: 1rem;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .detail-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .detail-head h4 {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #eee;
+    overflow-wrap: anywhere;
+  }
+
+  .detail-head .dot { background: #444; }
+  .detail-head .dot.on { background: #4caf82; box-shadow: 0 0 6px #4caf8288; }
+  .detail-head .dot.asleep { background: #6a6ad0; }
+
+  .detail-close {
+    border: 1px solid #333;
+    border-radius: 4px;
+    background: #222;
+    color: #aaa;
+    cursor: pointer;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.85rem;
+  }
+
+  .detail-close:hover { background: #2e2e2e; color: #eee; }
+
+  .detail-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: #888;
+  }
+
+  .detail-name {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  .detail-name .name-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .detail-info {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.45rem 0.9rem;
+    margin: 0;
+    font-size: 0.82rem;
+  }
+
+  .detail-info dt { color: #777; }
+  .detail-info dd { margin: 0; color: #ccc; min-width: 0; overflow-wrap: anywhere; }
+  .detail-info .mono { font-family: monospace; user-select: all; }
+
+  .detail-note {
+    margin-top: 0.25rem;
+    font-size: 0.75rem;
+    color: #888;
+  }
+
+  .detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    justify-content: space-between;
+    padding-top: 0.75rem;
+    border-top: 1px solid #2a2a2a;
+  }
+
+  .detail-actions button {
+    padding: 0.45rem 0.8rem;
+    font-size: 0.8rem;
+  }
+
+  .asleep-icon { font-size: 0.8rem; flex-shrink: 0; }
+
   .popover {
     position: absolute;
     z-index: 200;
@@ -1390,9 +1545,73 @@
       min-width: 0;
     }
 
+    /* Compact rows, so a phone shows as many nodes as it can: everything
+       on one line, with the name above a small line of details. */
     li {
-      padding-inline: 0.5rem;
+      flex-wrap: nowrap;
+      gap: 0.4rem;
+      padding: 0.3rem 0.4rem;
     }
+
+    .left-group {
+      flex: 1 1 0;
+      grid-template-columns: 2.1rem 3.9rem 1.2rem 1fr;
+      gap: 0 0.4rem;
+    }
+
+    .name-btn {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      max-width: 100%;
+      min-height: 1.5rem;
+    }
+
+    .name-display {
+      font-size: 0.8rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .left-group .battery {
+      padding: 0 0.3rem;
+      font-size: 0.7rem;
+    }
+
+    .left-group .slot {
+      font-size: 0.7rem;
+    }
+
+    /* Last seen is in the node's details; the dot already shows whether
+       it is online. */
+    .left-group .time {
+      display: none;
+    }
+
+    .row-actions button {
+      min-width: 2.25rem;
+      min-height: 2.25rem;
+      padding: 0;
+    }
+
+    .row-actions .swatch {
+      width: 2.25rem;
+      height: 2.25rem;
+    }
+
+    .row-actions {
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      margin-left: 0;
+    }
+
+    .drag-handle {
+      min-width: 1.5rem;
+      min-height: 2.25rem;
+    }
+
+    .label-wide { display: none; }
+    .label-narrow { display: inline; }
   }
 
 </style>
