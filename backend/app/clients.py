@@ -5,7 +5,9 @@ from fastapi import APIRouter, Body, HTTPException
 
 router = APIRouter(prefix="/clients")
 
-OFFLINE_AFTER = timedelta(seconds=5)
+# Nodes send a heartbeat every 5 s (CONFIG_HEARTBEAT_INTERVAL_SECONDS in the
+# firmware); one is offline once three in a row have been missed.
+OFFLINE_AFTER = timedelta(seconds=15)
 
 # The board has no charger-status pin, so charging is inferred from the fuel
 # gauge's charge rate (%/hr). Rates inside the dead band count as no change.
@@ -27,6 +29,31 @@ def charge_state(percent: int | None, rate: float | None) -> str | None:
     return "full" if percent is not None and percent >= FULL_PERCENT else "idle"
 
 _clients: dict[str, datetime] = {}   # mac -> last_seen (UTC)
+
+# Every node sends a heartbeat each second. Writing each one to the database
+# stalls the event loop on the Pi's storage once there are a couple of dozen
+# nodes, so the latest values are held here and written out only when they
+# matter after a restart: last-seen and battery once a minute, firmware
+# version when it changes.
+PERSIST_EVERY = timedelta(seconds=60)
+_battery: dict[str, dict] = {}             # mac -> latest battery reading
+_fw_version: dict[str, str] = {}           # mac -> version last written
+_seen_saved: dict[str, datetime] = {}      # mac -> last_seen last written
+_battery_saved: dict[str, datetime] = {}   # mac -> time battery last written
+
+
+def _battery_status(mac: str) -> dict | None:
+    """Latest battery reading: live if a heartbeat has come in since startup,
+    otherwise what was last stored."""
+    if mac in _battery:
+        return _battery[mac]
+    from app.db import load_battery_status
+    return load_battery_status(mac)
+
+
+def _forget(mac: str) -> None:
+    for cache in (_battery, _fw_version, _seen_saved, _battery_saved):
+        cache.pop(mac, None)
 
 
 def load_from_db() -> None:
@@ -53,7 +80,9 @@ async def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
     now = datetime.now(timezone.utc)
     _clients[mac] = now
     from app.db import save_client, save_battery_status, save_firmware_version
-    save_client(mac, now)
+    if is_new or now - _seen_saved.get(mac, now - PERSIST_EVERY) >= PERSIST_EVERY:
+        save_client(mac, now)
+        _seen_saved[mac] = now
     if is_new:
         await _on_new_client(mac)
     from app import sleep
@@ -67,10 +96,22 @@ async def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
                 rate = payload.get("battery_rate")
                 if isinstance(rate, bool) or not isinstance(rate, (int, float)):
                     rate = None
-                save_battery_status(mac, payload["battery_percent"],
-                                    payload["battery_mv"], rate)
-            if "firmware_version" in payload:
-                save_firmware_version(mac, payload["firmware_version"])
+                _battery[mac] = {
+                    "mac": mac,
+                    "battery_percent": payload["battery_percent"],
+                    "battery_mv": payload["battery_mv"],
+                    "rate": rate,
+                    "last_updated": now.isoformat(),
+                }
+                saved = _battery_saved.get(mac)
+                if saved is None or now - saved >= PERSIST_EVERY:
+                    save_battery_status(mac, payload["battery_percent"],
+                                        payload["battery_mv"], rate)
+                    _battery_saved[mac] = now
+            version = payload.get("firmware_version")
+            if version is not None and _fw_version.get(mac) != version:
+                save_firmware_version(mac, version)
+                _fw_version[mac] = version
         except Exception:
             pass
 
@@ -101,10 +142,10 @@ async def on_mqtt_status(mac: str, data: str) -> None:
 @router.get("/battery/{mac}")
 def get_battery(mac: str):
     """Get battery status for a device."""
-    from app.db import load_battery_status
-    status = load_battery_status(mac.upper())
+    status = _battery_status(mac.upper())
     if not status:
         raise HTTPException(status_code=404, detail="Battery status not found")
+    status = dict(status)
     status["charge_state"] = charge_state(status["battery_percent"], status["rate"])
     return status
 
@@ -179,6 +220,7 @@ def delete_client(mac: str) -> None:
     if mac not in _clients:
         raise HTTPException(status_code=404, detail="Unknown client")
     del _clients[mac]
+    _forget(mac)
     from app import sleep
     sleep.forget(mac)
     from app.colors import remove_from_store
@@ -220,7 +262,8 @@ def _find_mac_by_name(name: str) -> str | None:
 
     # Check if it's a display_name match
     for mac in list(_clients):
-        if get_display_name(mac) and get_display_name(mac).lower() == name.lower():
+        display_name = get_display_name(mac)
+        if display_name and display_name.lower() == name.lower():
             return mac
 
     return None
@@ -229,7 +272,7 @@ def _find_mac_by_name(name: str) -> str | None:
 @router.get("/{name}")
 def get_device_info(name: str):
     """Get full device info by display_name or MAC."""
-    from app.db import get_display_name, load_battery_status, get_firmware_version
+    from app.db import get_display_name, get_firmware_version
     from app.colors import get_color
     from app import sleep
 
@@ -239,7 +282,7 @@ def get_device_info(name: str):
 
     now = datetime.now(timezone.utc)
     ts = _clients[mac]
-    batt = load_battery_status(mac)
+    batt = _battery_status(mac)
     color = get_color(mac)
     fw_version = get_firmware_version(mac)
 

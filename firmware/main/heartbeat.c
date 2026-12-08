@@ -25,6 +25,9 @@ static char s_cmd_topic[64];          /* "devices/{mac}/cmd"       */
 static volatile bool s_sleep_requested = false;
 static volatile bool s_blink_requested = false;
 
+/* How often the heartbeat task looks for a blink or sleep request. */
+#define REQUEST_POLL_MS 100
+
 /* ── Timed sleep ─────────────────────────────────────────────────────────
    The node has no wall clock, so the server sends a duration ("sleep_for")
    and the node tracks a deadline on its own monotonic timer, which keeps
@@ -286,33 +289,40 @@ static void heartbeat_task(void *arg)
         free(json_str);
         cJSON_Delete(root);
 
-        if (s_blink_requested) {
-            s_blink_requested = false;
-            ESP_LOGI(TAG, "blinking green for 5 seconds");
+        /* Wait out the heartbeat interval in short steps, so a blink or
+           sleep request is acted on at once however long the interval is. */
+        int64_t next_beat_us = esp_timer_get_time()
+            + (int64_t)CONFIG_HEARTBEAT_INTERVAL_SECONDS * 1000000;
+        do {
+            if (s_blink_requested) {
+                s_blink_requested = false;
+                ESP_LOGI(TAG, "blinking green for 5 seconds");
 
-            /* Save current color */
-            uint8_t saved_r, saved_g, saved_b, saved_w;
-            color_get(&saved_r, &saved_g, &saved_b, &saved_w);
+                /* Save current color */
+                uint8_t saved_r, saved_g, saved_b, saved_w;
+                color_get(&saved_r, &saved_g, &saved_b, &saved_w);
 
-            uint32_t blink_end = esp_timer_get_time() / 1000 + 5000;  /* 5 seconds from now */
-            while (esp_timer_get_time() / 1000 < blink_end) {
-                color_apply(0, 255, 0, 0, false);  /* Green ON */
-                vTaskDelay(pdMS_TO_TICKS(100));
-                color_apply(0, 0, 0, 0, false);    /* OFF */
-                vTaskDelay(pdMS_TO_TICKS(100));
+                uint32_t blink_end = esp_timer_get_time() / 1000 + 5000;  /* 5 seconds from now */
+                while (esp_timer_get_time() / 1000 < blink_end) {
+                    color_apply(0, 255, 0, 0, false);  /* Green ON */
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    color_apply(0, 0, 0, 0, false);    /* OFF */
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+
+                /* Restore original color */
+                color_apply(saved_r, saved_g, saved_b, saved_w, false);
+                ESP_LOGI(TAG, "blink complete, restored color R=%u G=%u B=%u W=%u", saved_r, saved_g, saved_b, saved_w);
             }
 
-            /* Restore original color */
-            color_apply(saved_r, saved_g, saved_b, saved_w, false);
-            ESP_LOGI(TAG, "blink complete, restored color R=%u G=%u B=%u W=%u", saved_r, saved_g, saved_b, saved_w);
-        }
+            if (s_sleep_requested) {
+                s_sleep_requested = false;
+                sleep_now();
+                break;   /* awake again: say so with a heartbeat straight away */
+            }
 
-        if (s_sleep_requested) {
-            s_sleep_requested = false;
-            sleep_now();
-        }
-
-        vTaskDelay(pdMS_TO_TICKS((uint32_t)CONFIG_HEARTBEAT_INTERVAL_SECONDS * 1000));
+            vTaskDelay(pdMS_TO_TICKS(REQUEST_POLL_MS));
+        } while (esp_timer_get_time() < next_beat_us);
     }
 }
 

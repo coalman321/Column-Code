@@ -344,8 +344,8 @@ def main() -> None:
                         help="Number of devices to simulate (default: 1)")
     parser.add_argument("--mac",       default=None,
                         help="Fixed MAC for the first device (random if omitted)")
-    parser.add_argument("--heartbeat", type=float, default=1.0,
-                        help="Heartbeat publish interval in seconds (default: 1)")
+    parser.add_argument("--heartbeat", type=float, default=5.0,
+                        help="Heartbeat publish interval in seconds (default: 5)")
     parser.add_argument("--logs",      type=float, default=5.0,
                         help="Log publish interval in seconds (default: 5)")
     parser.add_argument("--button-wake", type=float, default=0.0,

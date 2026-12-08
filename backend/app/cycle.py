@@ -19,6 +19,7 @@ logger = logging.getLogger("cycle")
 router = APIRouter(prefix="/cycle")
 
 TICK_S = 0.1
+REFRESH_S = 1.0   # resend an unchanged colour this often
 _STATE_KEY = "cycle"
 
 _cycling = False
@@ -135,6 +136,9 @@ async def _cycle_loop():
     from app.mqtt import publish
     from app.clients import _clients
 
+    loop = asyncio.get_running_loop()
+    next_tick = loop.time()
+    sent: dict[str, tuple[dict, float]] = {}   # mac -> (colour, when sent)
     while _cycling:
         try:
             now = datetime.now(timezone.utc)
@@ -143,13 +147,26 @@ async def _cycle_loop():
                 _current_hue = (_current_hue + _step_size * elapsed) % 360.0
             _last_update = now
 
+            # QoS 0: a lost frame is replaced a tenth of a second later, and
+            # it keeps the broker from queueing frames for nodes that are away.
+            # At slow speeds most ticks round to the colour already showing,
+            # so only changes are sent, plus a repeat every REFRESH_S for a
+            # node that missed one or has just woken.
             macs = ordered_macs(_clients)
+            tick = loop.time()
             for i, mac in enumerate(macs):
                 color = _hue_to_rgb(device_hue(_current_hue, i, len(macs)), _brightness)
-                await publish(f"devices/{mac}/color", color)
+                last = sent.get(mac)
+                if last and last[0] == color and tick - last[1] < REFRESH_S:
+                    continue
+                sent[mac] = (color, tick)
+                await publish(f"devices/{mac}/color", color, qos=0)
         except Exception:
             logger.exception("cycle loop error")
-        await asyncio.sleep(TICK_S)
+        # Hold a steady rate whatever the tick itself cost; after a stall,
+        # carry on from now instead of sending a burst to catch up.
+        next_tick = max(next_tick + TICK_S, loop.time())
+        await asyncio.sleep(next_tick - loop.time())
 
 
 async def _restore_colors() -> None:
