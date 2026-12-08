@@ -69,7 +69,7 @@
 
 <style>
   main {
-    padding: 1.5rem;
+    padding: 1.5rem max(1.5rem, env(safe-area-inset-right)) 1.5rem max(1.5rem, env(safe-area-inset-left));
     max-width: 1200px;
     margin: 0 auto;
     display: flex;
@@ -88,5 +88,18 @@
     background: #0a1a1a;
     border: 2px solid #2a5a5a;
     padding-top: 1rem;
+  }
+
+  /* Phones, portrait or landscape: give the content the screen. */
+  @media (max-width: 640px), (max-height: 500px) {
+    main {
+      padding: 0.75rem max(0.75rem, env(safe-area-inset-right))
+               max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+      gap: 1rem;
+    }
+
+    section {
+      padding: 0.875rem;
+    }
   }
 </style>

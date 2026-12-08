@@ -41,7 +41,8 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0.35rem 1rem;
+		padding: 0.35rem max(1rem, env(safe-area-inset-right)) 0.35rem max(1rem, env(safe-area-inset-left));
+		padding-top: max(0.35rem, env(safe-area-inset-top));
 		background: #0a0a0a;
 		border-bottom: 1px solid #1e1e1e;
 		font-size: 0.75rem;

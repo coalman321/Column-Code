@@ -388,6 +388,7 @@
 
   {#if editingId !== null}
     {@const id = editingId}
+    <div class="backdrop" aria-hidden="true"></div>
     <div
       class="popover"
       style={editStyle}
@@ -734,5 +735,74 @@
     font-family: monospace;
     min-width: 2.5rem;
     text-align: right;
+  }
+
+  /* Touch screens have no hover, so a tile's edit and delete buttons are
+     always shown, and controls are big enough to hit with a finger. */
+  @media (hover: none) {
+    .tile-edit, .tile-delete {
+      display: flex;
+      width: 1.75rem;
+      height: 1.75rem;
+      font-size: 0.9rem;
+    }
+
+    .tile-name-wrapper {
+      padding-top: 1.25rem;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .add-btn {
+      width: 2.5rem;
+      height: 2.5rem;
+      font-size: 1.1rem;
+    }
+
+    .cycle-btn, .save-btn, .form input {
+      min-height: 2.5rem;
+    }
+
+    .cycle-btn {
+      padding: 0 1rem;
+      font-size: 0.85rem;
+    }
+
+    .step-slider, .brightness-slider {
+      height: 1.75rem;
+    }
+
+    .preset-list {
+      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    }
+  }
+
+  /* Covers the page behind a dialog on phones, so a tap outside the dialog
+     closes it and cannot land on a button underneath. */
+  .backdrop {
+    display: none;
+  }
+
+  /* Phones, portrait or landscape: there is no room to hang a popover off its
+     button, so show it as a centred dialog over a dimmed page. */
+  @media (max-width: 640px), (max-height: 500px) {
+    .backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 199;
+      background: rgba(0, 0, 0, 0.65);
+    }
+
+    .popover {
+      position: fixed;
+      top: 50% !important;
+      left: 50% !important;
+      right: auto !important;
+      transform: translate(-50%, -50%);
+      max-width: calc(100vw - 1rem);
+      max-height: calc(100dvh - 1rem);
+      overflow: auto;
+    }
   }
 </style>

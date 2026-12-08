@@ -321,4 +321,68 @@
     margin: 0;
     text-align: right;
   }
+
+  @media (pointer: coarse) {
+    button, .filters select {
+      min-height: 2.5rem;
+    }
+
+    .toggle input {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
+
+  /* Phones, portrait or landscape: five columns leave no room for the message,
+     so each entry becomes a block with time, MAC, level and tag on top and
+     the message underneath. */
+  @media (max-width: 900px) {
+    .toolbar {
+      gap: 0.6rem;
+    }
+
+    .filters select {
+      max-width: 11rem;
+    }
+
+    thead {
+      display: none;
+    }
+
+    table, tbody {
+      display: block;
+    }
+
+    tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.15rem 0.6rem;
+      padding: 0.5rem 0.6rem;
+      border-bottom: 1px solid #1e1e1e;
+    }
+
+    tr:last-child {
+      border-bottom: none;
+    }
+
+    td {
+      padding: 0;
+      border: none;
+      font-size: 0.75rem;
+      color: #888;
+    }
+
+    td.message {
+      flex-basis: 100%;
+      max-width: none;
+      font-size: 0.85rem;
+      color: inherit;
+    }
+
+    td.empty {
+      flex: 1;
+      padding: 2rem 0;
+    }
+  }
 </style>

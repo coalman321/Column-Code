@@ -133,6 +133,7 @@
     flex-direction: column;
     gap: 0.75rem;
     width: 280px;
+    max-width: 100%;
     background: #1a1a1a;
     border: 1px solid #2e2e2e;
     border-radius: 8px;
@@ -264,5 +265,60 @@
 
   .flicker-label:hover {
     color: #fff;
+  }
+
+  /* Touch screens: slider thumbs and fields big enough to hit with a finger. */
+  @media (pointer: coarse) {
+    .sliders {
+      gap: 0.9rem;
+    }
+
+    input[type='range'] {
+      height: 8px;
+    }
+
+    input[type='range']::-webkit-slider-thumb {
+      width: 26px;
+      height: 26px;
+    }
+
+    input[type='range']::-moz-range-thumb {
+      width: 26px;
+      height: 26px;
+    }
+
+    input[type='number'], .hex-input {
+      min-height: 2.25rem;
+    }
+
+    .hex-input {
+      width: 9ch;
+    }
+
+    .flicker-label input[type='checkbox'] {
+      width: 22px;
+      height: 22px;
+    }
+  }
+
+  /* Landscape phones: tighten up so the whole picker fits without scrolling. */
+  @media (max-height: 500px) {
+    .picker {
+      gap: 0.5rem;
+      padding: 0.6rem;
+    }
+
+    .preview {
+      height: 40px;
+    }
+
+    .sliders {
+      gap: 0.5rem;
+    }
+
+    .flicker-label {
+      margin-top: 0;
+      padding: 0.4rem 0 0;
+    }
   }
 </style>

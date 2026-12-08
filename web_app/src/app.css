@@ -4,6 +4,20 @@
 
 html {
   color-scheme: dark;
+  /* Stop iOS enlarging text when the phone is turned to landscape. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+button {
+  touch-action: manipulation;   /* no double-tap-to-zoom delay */
+}
+
+@media (pointer: coarse) {
+  /* iOS zooms the whole page when a focused field's text is under 16px. */
+  input, select, textarea {
+    font-size: 16px !important;
+  }
 }
 
 body {

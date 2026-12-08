@@ -547,6 +547,7 @@
             {/if}
             <span class="time">{client.last_seen ? timeAgo(client.last_seen) : 'unknown'}</span>
             </div>
+          <div class="row-actions">
           <button
             class="delete-btn"
             onclick={() => deleteClient(client.name, client.connected)}
@@ -582,9 +583,13 @@
             onclick={(e) => openPicker(client.mac, e)}
             aria-label="Set color for {client.mac}"
           ></button>
+          </div>
         </li>
       {/each}
     </ul>
+  {/if}
+  {#if openAll || sleepTarget || openMac}
+    <div class="backdrop" aria-hidden="true"></div>
   {/if}
   {#if openAll}
     <div
@@ -726,6 +731,8 @@
   .actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 0.75rem;
     margin-left: auto;
   }
@@ -737,6 +744,7 @@
     cursor: pointer;
     color: #aaa;
     font-size: 0.85rem;
+    white-space: nowrap;
   }
 
   button {
@@ -762,12 +770,23 @@
     overflow: hidden;
   }
 
+  /* A row is the device's details followed by its buttons. When both do not
+     fit on one line the buttons drop to a second line of their own. */
   li {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
     padding: 0.6rem 0.875rem;
     border-bottom: 1px solid #1e1e1e;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-left: auto;
+    flex-shrink: 0;
   }
 
   li:last-child { border-bottom: none; }
@@ -849,14 +868,17 @@
   .left-group {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
-    flex: 1;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+    flex: 1 1 12rem;
+    min-width: 0;
   }
 
   .name-btn {
     display: flex;
     flex-direction: column;
-    flex-shrink: 0;
+    justify-content: center;
+    min-width: 0;
     background: none;
     border: none;
     color: inherit;
@@ -869,6 +891,7 @@
   .name-display {
     font-family: monospace;
     font-size: 0.9rem;
+    overflow-wrap: anywhere;
   }
 
   .name-mac {
@@ -892,7 +915,9 @@
     border-radius: 3px;
     background: #1a1a1a;
     color: inherit;
-    flex-shrink: 0;
+    flex: 1 1 8rem;
+    min-width: 0;
+    max-width: 16rem;
   }
 
   .name-save-btn, .name-cancel-btn {
@@ -1107,6 +1132,94 @@
     color: #f55;
     font-size: 0.85rem;
     margin: 0;
+  }
+
+  /* Touch screens: controls big enough to hit with a finger. */
+  @media (pointer: coarse) {
+    button {
+      min-height: 2.5rem;
+      min-width: 2.5rem;
+    }
+
+    .row-actions {
+      gap: 0.5rem;
+    }
+
+    .row-actions button, .actions .sleep-btn, .sleep-quick button, .sleep-actions button {
+      font-size: 0.85rem;
+      padding: 0 0.7rem;
+    }
+
+    .swatch {
+      width: 2.5rem;
+      height: 2.5rem;
+      padding: 0;
+    }
+
+    .toggle input {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+
+    .sleep-field input, .sleep-field select {
+      min-height: 2.5rem;
+    }
+  }
+
+  /* Covers the page behind a dialog on phones, so a tap outside the dialog
+     closes it and cannot land on a button underneath. */
+  .backdrop {
+    display: none;
+  }
+
+  /* Phones, portrait or landscape: there is no room to hang a popover off its
+     button, so show it as a centred dialog over a dimmed page. */
+  @media (max-width: 640px), (max-height: 500px) {
+    .backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 199;
+      background: rgba(0, 0, 0, 0.65);
+    }
+
+    .popover {
+      position: fixed;
+      top: 50% !important;
+      left: 50% !important;
+      right: auto !important;
+      transform: translate(-50%, -50%);
+      max-width: calc(100vw - 1rem);
+      max-height: calc(100dvh - 1rem);
+      overflow: auto;
+    }
+
+    .sleep-popover {
+      width: min(22rem, calc(100vw - 1rem));
+    }
+  }
+
+  /* Portrait phones: the toolbar controls get a line of their own and always
+     stay on it. */
+  @media (max-width: 640px) {
+    .actions {
+      width: 100%;
+      margin-left: 0;
+      flex-wrap: nowrap;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .actions button:not(.swatch) {
+      padding-inline: 0.55rem;
+      flex-shrink: 0;
+    }
+
+    .toggle {
+      white-space: normal;
+      line-height: 1.2;
+      min-width: 0;
+    }
   }
 
 </style>
