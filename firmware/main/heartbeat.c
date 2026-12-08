@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stdbool.h>
+#include <math.h>
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -271,6 +272,11 @@ static void heartbeat_task(void *arg)
         if (battery_read(&batt) == ESP_OK) {
             cJSON_AddNumberToObject(root, "battery_percent", batt.soc);
             cJSON_AddNumberToObject(root, "battery_mv", batt.voltage_mv);
+            if (batt.has_rate) {
+                /* %/hr, one decimal place */
+                cJSON_AddNumberToObject(root, "battery_rate",
+                    (double)lroundf(batt.rate_pct_per_hr * 10.0f) / 10.0);
+            }
         }
 
         cJSON_AddStringToObject(root, "firmware_version", FIRMWARE_VERSION);

@@ -76,6 +76,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE clients ADD COLUMN firmware_version TEXT")
         if not _column_exists(conn, "clients", "sleep_state"):
             conn.execute("ALTER TABLE clients ADD COLUMN sleep_state TEXT")
+        if not _column_exists(conn, "battery_status", "rate"):
+            conn.execute("ALTER TABLE battery_status ADD COLUMN rate REAL")
 
         conn.commit()
     finally:
@@ -374,21 +376,24 @@ def save_global_color(r: int, g: int, b: int, w: int, flicker: bool = False) -> 
         conn.close()
 
 
-def save_battery_status(mac: str, percent: int, mv: int) -> None:
-    """Save battery status for a device."""
+def save_battery_status(mac: str, percent: int, mv: int,
+                        rate: float | None = None) -> None:
+    """Save battery status for a device. rate is the charge rate in %/hr
+    (positive = charging), or None if the firmware does not report it."""
     now = datetime.now(timezone.utc).isoformat()
     conn = _connect()
     try:
         conn.execute(
             """
-            INSERT INTO battery_status (mac, battery_percent, battery_mv, last_updated)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO battery_status (mac, battery_percent, battery_mv, rate, last_updated)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(mac) DO UPDATE SET
                 battery_percent = excluded.battery_percent,
                 battery_mv = excluded.battery_mv,
+                rate = excluded.rate,
                 last_updated = excluded.last_updated
             """,
-            (mac, percent, mv, now),
+            (mac, percent, mv, rate, now),
         )
         conn.commit()
     finally:
@@ -400,7 +405,7 @@ def load_battery_status(mac: str) -> dict | None:
     conn = _connect()
     try:
         row = conn.execute(
-            "SELECT mac, battery_percent, battery_mv, last_updated FROM battery_status WHERE mac = ?",
+            "SELECT mac, battery_percent, battery_mv, rate, last_updated FROM battery_status WHERE mac = ?",
             (mac,),
         ).fetchone()
         return dict(row) if row else None
@@ -413,7 +418,7 @@ def load_all_battery_status() -> list[dict]:
     conn = _connect()
     try:
         rows = conn.execute(
-            "SELECT mac, battery_percent, battery_mv, last_updated FROM battery_status"
+            "SELECT mac, battery_percent, battery_mv, rate, last_updated FROM battery_status"
         ).fetchall()
         return [dict(row) for row in rows]
     finally:

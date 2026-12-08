@@ -7,6 +7,25 @@ router = APIRouter(prefix="/clients")
 
 OFFLINE_AFTER = timedelta(seconds=5)
 
+# The board has no charger-status pin, so charging is inferred from the fuel
+# gauge's charge rate (%/hr). Rates inside the dead band count as no change.
+CHARGE_RATE_DEAD_BAND = 0.5
+FULL_PERCENT = 95
+
+
+def charge_state(percent: int | None, rate: float | None) -> str | None:
+    """"charging", "discharging", "full" or "idle"; None if the firmware does
+    not report a rate. "full" cannot tell a full battery on USB from a full
+    battery that is barely being used, and a node drawing more than the
+    charger supplies reads as "discharging" even while plugged in."""
+    if rate is None:
+        return None
+    if rate >= CHARGE_RATE_DEAD_BAND:
+        return "charging"
+    if rate <= -CHARGE_RATE_DEAD_BAND:
+        return "discharging"
+    return "full" if percent is not None and percent >= FULL_PERCENT else "idle"
+
 _clients: dict[str, datetime] = {}   # mac -> last_seen (UTC)
 
 
@@ -45,7 +64,11 @@ async def on_mqtt_heartbeat(mac: str, data: str = "") -> None:
         try:
             payload = json.loads(data)
             if "battery_percent" in payload and "battery_mv" in payload:
-                save_battery_status(mac, payload["battery_percent"], payload["battery_mv"])
+                rate = payload.get("battery_rate")
+                if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                    rate = None
+                save_battery_status(mac, payload["battery_percent"],
+                                    payload["battery_mv"], rate)
             if "firmware_version" in payload:
                 save_firmware_version(mac, payload["firmware_version"])
         except Exception:
@@ -82,6 +105,7 @@ def get_battery(mac: str):
     status = load_battery_status(mac.upper())
     if not status:
         raise HTTPException(status_code=404, detail="Battery status not found")
+    status["charge_state"] = charge_state(status["battery_percent"], status["rate"])
     return status
 
 
@@ -223,6 +247,8 @@ def get_device_info(name: str):
         "last_seen": ts.isoformat(),
         "battery_percent": batt["battery_percent"] if batt else None,
         "battery_mv": batt["battery_mv"] if batt else None,
+        "battery_rate": batt["rate"] if batt else None,
+        "charge_state": charge_state(batt["battery_percent"], batt["rate"]) if batt else None,
         "color": color,
         "firmware_version": fw_version,
         "sleep": sleep.describe(mac),

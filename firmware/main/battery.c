@@ -12,6 +12,8 @@ static const char *TAG = "battery";
 #define MAX17048_I2C_ADDR 0x36
 #define MAX17048_REG_VCELL 0x02  /* Voltage cell register */
 #define MAX17048_REG_SOC 0x04    /* State of charge register */
+#define MAX17048_REG_CRATE 0x16  /* Charge/discharge rate register */
+#define MAX17048_CRATE_PCT_PER_HR_LSB 0.208f
 
 static i2c_master_bus_handle_t s_i2c_bus_handle = NULL;
 static i2c_master_dev_handle_t s_max17048_handle = NULL;
@@ -107,6 +109,24 @@ esp_err_t battery_read(BatteryStatus *status)
     /* SOC = (MSB + LSB/256) * 1% */
     status->soc = data[0];  /* Integer part is the percentage */
 
-    ESP_LOGD(TAG, "battery: %u%% @ %u mV", status->soc, status->voltage_mv);
+    /* Read CRATE (register 0x16, signed 16-bit, 0.208 %/hr per unit). The
+     * board has no charger-status or USB-sense pin, so the sign of this rate
+     * is the only way to tell charging from discharging. It is optional: a
+     * failed read still leaves a valid voltage and percentage. */
+    status->has_rate = false;
+    status->rate_pct_per_hr = 0;
+    err = i2c_master_transmit_receive(s_max17048_handle,
+                                       (uint8_t[]){MAX17048_REG_CRATE}, 1,
+                                       data, 2, -1);
+    if (err == ESP_OK) {
+        int16_t crate_raw = (int16_t)(((uint16_t)data[0] << 8) | data[1]);
+        status->rate_pct_per_hr = crate_raw * MAX17048_CRATE_PCT_PER_HR_LSB;
+        status->has_rate = true;
+    } else {
+        ESP_LOGW(TAG, "failed to read CRATE: %s", esp_err_to_name(err));
+    }
+
+    ESP_LOGD(TAG, "battery: %u%% @ %u mV, %.1f %%/hr",
+             status->soc, status->voltage_mv, status->rate_pct_per_hr);
     return ESP_OK;
 }

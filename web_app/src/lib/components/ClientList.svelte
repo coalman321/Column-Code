@@ -18,6 +18,8 @@
     connected: boolean;
     battery_percent?: number | null;
     battery_mv?: number | null;
+    battery_rate?: number | null;
+    charge_state?: 'charging' | 'discharging' | 'full' | 'idle' | null;
     color?: RGBWColor;
     firmware_version?: string | null;
     sleep?: SleepInfo | null;
@@ -87,6 +89,23 @@
     }
   }
 
+  const CHARGE_LABELS = {
+    charging: 'Charging',
+    discharging: 'On battery',
+    full: 'Full',
+    idle: 'Holding steady',
+  };
+
+  function batteryTitle(c: Client): string {
+    if (c.battery_percent == null) return 'Battery data unavailable';
+    const parts = [`${c.battery_mv}mV`];
+    if (c.charge_state) {
+      const rate = c.battery_rate ?? 0;
+      parts.push(`${CHARGE_LABELS[c.charge_state]} (${rate > 0 ? '+' : ''}${rate.toFixed(1)}%/hr)`);
+    }
+    return parts.join(' · ');
+  }
+
   async function fetchDeviceInfo(name: string): Promise<Partial<Client> | null> {
     try {
       const res = await fetch(`/clients/${encodeURIComponent(name)}`);
@@ -98,6 +117,8 @@
         last_seen: data.last_seen,
         battery_percent: data.battery_percent,
         battery_mv: data.battery_mv,
+        battery_rate: data.battery_rate,
+        charge_state: data.charge_state,
         firmware_version: data.firmware_version,
         sleep: data.sleep,
         color: data.color,
@@ -496,7 +517,8 @@
                 {/if}
               </button>
             {/if}
-            <span class="battery" title={client.battery_percent != null ? `${client.battery_mv}mV` : 'Battery data unavailable'}>
+            <span class="battery" class:charging={client.charge_state === 'charging'} title={batteryTitle(client)}>
+              {#if client.charge_state === 'charging'}<span class="charge-icon" aria-label="Charging">⚡</span>{/if}
               {client.battery_percent != null ? `${client.battery_percent}%` : '—'}
             </span>
             {#if client.firmware_version}
@@ -909,6 +931,15 @@
     background: rgba(76, 175, 130, 0.1);
     border-radius: 3px;
     flex-shrink: 0;
+  }
+
+  .battery.charging {
+    color: #e0b84a;
+    background: rgba(224, 184, 74, 0.12);
+  }
+
+  .charge-icon {
+    margin-right: 0.15rem;
   }
 
   .firmware-version {

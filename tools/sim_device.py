@@ -288,9 +288,13 @@ class SimDevice:
                 self._battery_pct = self._battery_pct - 1 if self._battery_pct > 5 else 100
             pct = self._battery_pct
             mv = int(3300 + (pct / 100) * 900)  # ~3.3 V empty .. 4.2 V full
+            # Charge rate in %/hr as the MAX17048 reports it: about zero when
+            # full, otherwise a steady drain.
+            rate = 0.0 if pct >= 99 else round(random.uniform(-12.0, -8.0), 1)
             payload = {
                 "battery_percent": pct,
                 "battery_mv": mv,
+                "battery_rate": rate,
                 "firmware_version": self.firmware_version,
             }
             self._client.publish(self._t_heartbeat, json.dumps(payload), qos=1)
